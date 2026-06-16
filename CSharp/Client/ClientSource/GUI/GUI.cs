@@ -418,11 +418,11 @@ namespace CleanPatches
 
         if (GUI.MouseOn != null)
         {
+          GUI.MouseOn.OnDrawToolTip?.Invoke(GUI.MouseOn);
           if (!GUI.MouseOn.ToolTip.IsNullOrWhiteSpace())
           {
             GUI.MouseOn.DrawToolTip(spriteBatch);
           }
-          GUI.MouseOn.OnDrawToolTip?.Invoke(GUI.MouseOn);
         }
 
         if (SubEditorScreen.IsSubEditor())

@@ -59,9 +59,15 @@ namespace CleanPatches
     }
 
 
-    public static bool Level_DrawFront_Replace(SpriteBatch spriteBatch, Camera cam, Level __instance)
+    public static bool Level_DrawFront_Replace(Level __instance, SpriteBatch spriteBatch, Camera cam)
     {
-      __instance.renderer?.DrawForeground(spriteBatch, cam, __instance.LevelObjectManager);
+      __instance.renderer?.DrawForeground(
+        spriteBatch,
+        cam,
+        __instance.backgroundCreatureManager,
+        __instance.LevelObjectManager
+      );
+
       return false;
     }
 

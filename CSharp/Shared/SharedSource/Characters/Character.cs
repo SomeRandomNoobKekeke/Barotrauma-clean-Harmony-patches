@@ -84,16 +84,10 @@ namespace CleanPatches
         prefix: new HarmonyMethod(typeof(Mod).GetMethod("Character_ApplyStatusEffects_Replace"))
       );
 
-
-
-
-
       harmony.Patch(
         original: typeof(Character).GetMethod("DoInteractionUpdate", AccessTools.all),
         prefix: new HarmonyMethod(typeof(Mod).GetMethod("Character_DoInteractionUpdate_Replace"))
       );
-
-
 
       harmony.Patch(
         original: typeof(Character).GetMethod("CanInteractWith", AccessTools.all, new Type[]{
@@ -1027,9 +1021,11 @@ namespace CleanPatches
 
       _.UpdateAttackers(deltaTime);
 
-      foreach (var characterTalent in _.characterTalents)
+      //use a for loop instead of foreach because talents can unlock other talents via StatusEffectAction (see #17328)
+      //this way we'll just add them to the end of the list without causing a collection was modified exception
+      for (int i = 0; i < _.characterTalents.Count; i++)
       {
-        characterTalent.UpdateTalent(deltaTime);
+        _.characterTalents[i].UpdateTalent(deltaTime);
       }
 
       if (_.IsDead) { return false; }
@@ -1290,7 +1286,10 @@ namespace CleanPatches
       {
         Vector2 targetMovement = _.GetTargetMovement();
         _.AnimController.TargetMovement = targetMovement;
-        _.AnimController.IgnorePlatforms = _.AnimController.TargetMovement.Y < -0.1f;
+        if (_.SelectedItem?.GetComponent<Controller>() is not { ControlCharacterPose: true })
+        {
+          _.AnimController.IgnorePlatforms = _.AnimController.TargetMovement.Y < -0.1f;
+        }
       }
 
       if (_.AnimController is HumanoidAnimController humanAnimController)

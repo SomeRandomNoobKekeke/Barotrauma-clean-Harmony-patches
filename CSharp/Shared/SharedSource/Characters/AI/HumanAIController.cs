@@ -112,12 +112,12 @@ namespace CleanPatches
             character.IsCriminal = true;
             character.IsActingOffensively = true;
           }
-          if (!TriggerSecurity(otherHumanAI, combatMode))
+          if (!HumanAIController.TriggerSecurity(otherHumanAI, character, combatMode))
           {
             // Else call the others
             foreach (Character security in Character.CharacterList.Where(c => c.TeamID == otherCharacter.TeamID).OrderBy(c => Vector2.DistanceSquared(character.WorldPosition, c.WorldPosition)))
             {
-              if (!TriggerSecurity(security.AIController as HumanAIController, combatMode))
+              if (!HumanAIController.TriggerSecurity(security.AIController as HumanAIController, character, combatMode))
               {
                 // Only alert one guard at a time
                 return false;
@@ -127,28 +127,10 @@ namespace CleanPatches
         }
       }
 
-      bool TriggerSecurity(HumanAIController humanAI, AIObjectiveCombat.CombatMode combatMode)
-      {
-        if (humanAI == null) { return false; }
-        if (!humanAI.Character.IsSecurity) { return false; }
-        if (humanAI.ObjectiveManager.IsCurrentObjective<AIObjectiveCombat>()) { return false; }
-        humanAI.AddCombatObjective(combatMode, character, delay: HumanAIController.GetReactionTime(),
-            onCompleted: () =>
-            {
-              //if the target is arrested successfully, reset the damage accumulator
-              foreach (Character anyCharacter in Character.CharacterList)
-              {
-                if (anyCharacter.AIController is HumanAIController anyAI)
-                {
-                  anyAI.structureDamageAccumulator?.Remove(character);
-                }
-              }
-            });
-        return true;
-      }
-
       return false;
     }
+
+
 
     public static void HumanAIController_ReportProblems_Replace(HumanAIController __instance, ref bool __runOriginal)
     {
@@ -299,7 +281,7 @@ namespace CleanPatches
       }
       if (isIncapacitated) { return false; }
 
-      _.wasConscious = true;
+      _.wasDead = false;
 
       _.respondToAttackTimer -= deltaTime;
       if (_.respondToAttackTimer <= 0.0f)
