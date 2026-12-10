@@ -82,11 +82,12 @@ namespace CleanPatches
       {
         if (Level.Loaded != null && sub.WorldPosition.Y < Level.MaxEntityDepth) { continue; }
 
+        Rectangle visibleBorders = sub.VisibleBorders;
         Rectangle worldBorders = new Rectangle(
-            sub.VisibleBorders.X + (int)sub.WorldPosition.X,
-            sub.VisibleBorders.Y + (int)sub.WorldPosition.Y,
-            sub.VisibleBorders.Width,
-            sub.VisibleBorders.Height);
+            visibleBorders.X + (int)sub.WorldPosition.X,
+            visibleBorders.Y + (int)sub.WorldPosition.Y,
+            visibleBorders.Width,
+            visibleBorders.Height);
 
         if (Submarine.RectsOverlap(worldBorders, camView))
         {
@@ -225,7 +226,7 @@ namespace CleanPatches
       return false;
     }
 
-    public static bool Submarine_DrawPaintedColors_Replace(SpriteBatch spriteBatch, bool editing = false, Predicate<MapEntity> predicate = null)
+    public static bool Submarine_DrawPaintedColors_Replace(SpriteBatch spriteBatch, bool editing = false, Predicate<MapEntity> predicate = null, float depth = 0.8f)
     {
       var entitiesToRender = !editing && Submarine.visibleEntities != null ? Submarine.visibleEntities : MapEntity.MapEntityList;
 
@@ -239,7 +240,7 @@ namespace CleanPatches
             {
               if (!predicate(e)) { continue; }
             }
-            hull.DrawSectionColors(spriteBatch);
+            hull.DrawSectionColors(spriteBatch, depth);
           }
         }
       }

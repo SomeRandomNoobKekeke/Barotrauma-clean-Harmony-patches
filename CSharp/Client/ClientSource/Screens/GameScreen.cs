@@ -64,9 +64,13 @@ namespace CleanPatches
         {
           foreach (var limb in c.AnimController.Limbs)
           {
-            if (limb.LightSource is LightSource light)
+            if (c.IsVisible)
             {
-              light.Enabled = c.IsVisible;
+              limb.EnableLights();
+            }
+            else
+            {
+              limb.DisableLights();
             }
           }
         }
@@ -126,20 +130,20 @@ namespace CleanPatches
       Sprite corpseSprite = GUIStyle.CorpseIcon.Value?.Sprite;
       Sprite beaconSprite = GUIStyle.BeaconIcon.Value?.Sprite;
 
-      for (int i = 0; i < Submarine.MainSubs.Length; i++)
+      foreach (Submarine sub in Submarine.MainSubs)
       {
-        if (Submarine.MainSubs[i] == null) { continue; }
-        if (Level.Loaded != null && Submarine.MainSubs[i].WorldPosition.Y < Level.MaxEntityDepth) { continue; }
+        if (sub == null) { continue; }
+        if (Level.Loaded != null && sub.WorldPosition.Y < Level.MaxEntityDepth) { continue; }
 
-        Vector2 position = Submarine.MainSubs[i].SubBody != null ? Submarine.MainSubs[i].WorldPosition : Submarine.MainSubs[i].HiddenSubPosition;
+        Vector2 position = sub.SubBody != null ? sub.WorldPosition : sub.HiddenSubPosition;
 
-        Color indicatorColor = i == 0 ? Color.LightBlue * 0.5f : GUIStyle.Red * 0.5f;
-        Sprite displaySprite = Submarine.MainSubs[i].Info.HasTag(SubmarineTag.Shuttle) ? shuttleSprite : subLocationSprite;
+        Color indicatorColor = sub == Submarine.MainSub ? Color.LightBlue * 0.5f : GUIStyle.Red * 0.5f;
+        Sprite displaySprite = sub.Info.HasTag(SubmarineTag.Shuttle) ? shuttleSprite : subLocationSprite;
         if (displaySprite != null)
         {
           GUI.DrawIndicator(
               spriteBatch, position, _.cam,
-              Math.Max(Submarine.MainSubs[i].Borders.Width, Submarine.MainSubs[i].Borders.Height),
+              Math.Max(sub.Borders.Width, sub.Borders.Height),
               displaySprite, indicatorColor);
         }
       }
@@ -271,7 +275,6 @@ namespace CleanPatches
       //These will be visible through the LOS effect.
       spriteBatch.Begin(SpriteSortMode.BackToFront, BlendState.NonPremultiplied, depthStencilState: DepthStencilState.None, transformMatrix: _.cam.Transform);
       Submarine.DrawBack(spriteBatch, false, e => e is Structure s && (e.SpriteDepth >= 0.9f || s.Prefab.BackgroundSprite != null) && !IsFromOutpostDrawnBehindSubs(e));
-      Submarine.DrawPaintedColors(spriteBatch, false);
       spriteBatch.End();
 
       sw.Stop();
@@ -337,7 +340,7 @@ namespace CleanPatches
 
       //draw alpha blended particles that are in water and behind subs
 #if LINUX || OSX
-			spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, depthStencilState: DepthStencilState.None, transformMatrix: _.cam.Transform);
+      spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, depthStencilState: DepthStencilState.None, transformMatrix: _.cam.Transform);
 #else
       spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, depthStencilState: DepthStencilState.None, transformMatrix: _.cam.Transform);
 #endif
@@ -369,6 +372,7 @@ namespace CleanPatches
       //Draw the rest of the structures, characters and front structures
       spriteBatch.Begin(SpriteSortMode.BackToFront, BlendState.NonPremultiplied, depthStencilState: DepthStencilState.None, transformMatrix: _.cam.Transform);
       Submarine.DrawBack(spriteBatch, false, e => e is not Structure || e.SpriteDepth < 0.9f);
+      Submarine.DrawPaintedColors(spriteBatch, false, depth: 0.8f);
       DrawCharacters(deformed: false, firstPass: true);
       spriteBatch.End();
 
@@ -600,6 +604,35 @@ namespace CleanPatches
       graphics.BlendState = BlendState.Opaque;
       graphics.SamplerStates[0] = SamplerState.LinearClamp;
       graphics.DepthStencilState = DepthStencilState.None;
+
+      if (_.positionalDistortions.Any())
+      {
+        foreach ((Vector2 origin, float strength, float radius) in _.positionalDistortions)
+        {
+          graphics.SetRenderTarget(_.renderTarget);
+          graphics.Clear(Color.Transparent);
+          _.PostProcessEffect.Parameters["MatrixTransform"].SetValue(Matrix.Identity);
+          _.PostProcessEffect.Parameters["xTexture"].SetValue(_.renderTargetFinal);
+          _.PostProcessEffect.CurrentTechnique = _.PostProcessEffect.Techniques["PositionalDistortion"];
+
+          _.PostProcessEffect.Parameters["positionalDistortionStrength"].SetValue(strength);
+          _.PostProcessEffect.Parameters["positionalDistortionOrigin"].SetValue(origin);
+          _.PostProcessEffect.Parameters["positionalDistortionRadius"].SetValue(radius / 1000.0f * _.cam.Zoom);
+          _.PostProcessEffect.Parameters["positionalDistortionAspectRatio"].SetValue(GameMain.GraphicsWidth / (float)GameMain.GraphicsHeight);
+          _.PostProcessEffect.CurrentTechnique.Passes[0].Apply();
+
+          //draw this distortion into renderTarget
+          GraphicsQuad.Render();
+
+          //draw rendertarget (now with the distortion rendered on it) back in renderTargetFinal
+          graphics.SetRenderTarget(_.renderTargetFinal);
+          GraphicsQuad.UseBasicEffect(_.renderTarget);
+          GraphicsQuad.Render();
+        }
+        graphics.SetRenderTarget(null);
+        _.positionalDistortions.Clear();
+      }
+
       if (string.IsNullOrEmpty(postProcessTechnique))
       {
         GraphicsQuad.UseBasicEffect(_.renderTargetFinal);
@@ -613,7 +646,7 @@ namespace CleanPatches
       }
       GraphicsQuad.Render();
 
-      Character.DrawSpeechBubbles(spriteBatch, _.cam);
+      SpeechBubbleManager.DrawSpeechBubbles(spriteBatch, _.cam);
 
       if (_.fadeToBlackState > 0.0f)
       {

@@ -40,9 +40,15 @@ namespace CleanPatches
 
       _.IsStream = sound.Stream;
       _.FilledByNetwork = sound is VoipSound;
+
+      // _.isReliableFileStream = _.IsStream && sound.StreamsReliably && !_.FilledByNetwork;
+      typeof(SoundChannel).GetField("isReliableFileStream", AccessTools.all).SetValue(_,
+        _.IsStream && sound.StreamsReliably && !_.FilledByNetwork
+      );
+
       _.decayTimer = 0;
       _.streamSeekPos = 0; _.reachedEndSample = false;
-      _.buffersToRequeue = 4;
+      _.buffersToRequeue = SoundChannel.StreamBufferCount;
       _.muffled = muffle;
 
       if (_.IsStream)
@@ -55,91 +61,99 @@ namespace CleanPatches
       try
       {
 #endif
-        if (_.mutex != null) { Monitor.Enter(_.mutex); }
-        if (sound.Owner.CountPlayingInstances(sound) < sound.MaxSimultaneousInstances)
-        {
-          _.ALSourceIndex = sound.Owner.AssignFreeSourceToChannel(_);
-        }
+      if (_.mutex != null) { Monitor.Enter(_.mutex); }
+      if (sound.Owner.CountPlayingInstances(sound) < sound.MaxSimultaneousInstances)
+      {
+        _.ALSourceIndex = sound.Owner.AssignFreeSourceToChannel(_);
+      }
 
-        if (_.ALSourceIndex >= 0)
+      if (_.ALSourceIndex >= 0)
+      {
+        if (!_.IsStream)
         {
-          if (!_.IsStream)
+          Al.Sourcei(sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex), Al.Buffer, 0);
+          int alError = Al.GetError();
+          if (alError != Al.NoError)
           {
-            Al.Sourcei(sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex), Al.Buffer, 0);
-            int alError = Al.GetError();
-            if (alError != Al.NoError)
-            {
-              throw new Exception("Failed to reset source buffer: " + _.debugName + ", " + Al.GetErrorString(alError));
-            }
-
-            _.Sound.FillAlBuffers();
-            if (_.Sound.Buffers is not { AlBuffer: not 0, AlMuffledBuffer: not 0 }) { return false; }
-
-            uint alBuffer = sound.Owner.GetCategoryMuffle(category) || _.muffled ? _.Sound.Buffers.AlMuffledBuffer : _.Sound.Buffers.AlBuffer;
-            Al.Sourcei(sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex), Al.Buffer, (int)alBuffer);
-            alError = Al.GetError();
-            if (alError != Al.NoError)
-            {
-              throw new Exception("Failed to bind buffer to source (" + _.ALSourceIndex.ToString() + ":" + sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex) + "," + alBuffer.ToString() + "): " + _.debugName + ", " + Al.GetErrorString(alError));
-            }
-
-            SetProperties();
-
-            Al.SourcePlay(sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex));
-            alError = Al.GetError();
-            if (alError != Al.NoError)
-            {
-              throw new Exception("Failed to play source: " + _.debugName + ", " + Al.GetErrorString(alError));
-            }
+            throw new Exception("Failed to reset source buffer: " + _.debugName + ", " + Al.GetErrorString(alError));
           }
-          else
+
+          _.Sound.FillAlBuffers();
+          if (_.Sound.Buffers is not { AlBuffer: not 0, AlMuffledBuffer: not 0 }) { return false; }
+
+          uint alBuffer = sound.Owner.GetCategoryMuffle(category) || _.muffled ? _.Sound.Buffers.AlMuffledBuffer : _.Sound.Buffers.AlBuffer;
+          Al.Sourcei(sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex), Al.Buffer, (int)alBuffer);
+          alError = Al.GetError();
+          if (alError != Al.NoError)
           {
-            uint alBuffer = 0;
-            Al.Sourcei(sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex), Al.Buffer, (int)alBuffer);
-            int alError = Al.GetError();
-            if (alError != Al.NoError)
-            {
-              throw new Exception("Failed to reset source buffer: " + _.debugName + ", " + Al.GetErrorString(alError));
-            }
+            throw new Exception("Failed to bind buffer to source (" + _.ALSourceIndex.ToString() + ":" + sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex) + "," + alBuffer.ToString() + "): " + _.debugName + ", " + Al.GetErrorString(alError));
+          }
 
-            Al.Sourcei(sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex), Al.Looping, Al.False);
-            alError = Al.GetError();
-            if (alError != Al.NoError)
-            {
-              throw new Exception("Failed to set stream looping state: " + _.debugName + ", " + Al.GetErrorString(alError));
-            }
+          SetProperties();
 
-            //streamShortBuffer = new short[STREAM_BUFFER_SIZE];
-            typeof(SoundChannel).GetField("streamShortBuffer", AccessTools.all).SetValue(_, new short[SoundChannel.STREAM_BUFFER_SIZE]);
-
-            //_.streamBuffers = new uint[4];
-            typeof(SoundChannel).GetField("streamBuffers", AccessTools.all).SetValue(_, new uint[4]);
-            //_.unqueuedBuffers = new uint[4];
-            typeof(SoundChannel).GetField("unqueuedBuffers", AccessTools.all).SetValue(_, new uint[4]);
-            //_.streamBufferAmplitudes = new float[4];
-            typeof(SoundChannel).GetField("streamBufferAmplitudes", AccessTools.all).SetValue(_, new float[4]);
-
-            for (int i = 0; i < 4; i++)
-            {
-              uint bufferID;
-              Al.GenBuffer(out bufferID);
-              _.streamBuffers[i] = bufferID;
-
-              alError = Al.GetError();
-              if (alError != Al.NoError)
-              {
-                throw new Exception("Failed to generate stream buffers: " + _.debugName + ", " + Al.GetErrorString(alError));
-              }
-
-              if (!Al.IsBuffer(_.streamBuffers[i]))
-              {
-                throw new Exception("Generated streamBuffer[" + i.ToString() + "] is invalid! " + _.debugName);
-              }
-            }
-            _.Sound.Owner.InitUpdateChannelThread();
-            SetProperties();
+          Al.SourcePlay(sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex));
+          alError = Al.GetError();
+          if (alError != Al.NoError)
+          {
+            throw new Exception("Failed to play source: " + _.debugName + ", " + Al.GetErrorString(alError));
           }
         }
+        else
+        {
+          uint alBuffer = 0;
+          Al.Sourcei(sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex), Al.Buffer, (int)alBuffer);
+          int alError = Al.GetError();
+          if (alError != Al.NoError)
+          {
+            throw new Exception("Failed to reset source buffer: " + _.debugName + ", " + Al.GetErrorString(alError));
+          }
+
+          Al.Sourcei(sound.Owner.GetSourceFromIndex(_.Sound.SourcePoolIndex, _.ALSourceIndex), Al.Looping, Al.False);
+          alError = Al.GetError();
+          if (alError != Al.NoError)
+          {
+            throw new Exception("Failed to set stream looping state: " + _.debugName + ", " + Al.GetErrorString(alError));
+          }
+
+          //streamShortBuffer = new short[STREAM_BUFFER_SIZE];
+          typeof(SoundChannel).GetField("streamShortBuffer", AccessTools.all).SetValue(_,
+            new short[_.isReliableFileStream ? SoundChannel.RELIABLE_STREAM_BUFFER_SIZE : SoundChannel.STREAM_BUFFER_SIZE]
+          );
+
+          //_.streamBuffers = new uint[StreamBufferCount];
+          typeof(SoundChannel).GetField("streamBuffers", AccessTools.all).SetValue(_,
+            new uint[SoundChannel.StreamBufferCount]
+          );
+          //_.unqueuedBuffers = new uint[StreamBufferCount];
+          typeof(SoundChannel).GetField("unqueuedBuffers", AccessTools.all).SetValue(_,
+            new uint[SoundChannel.StreamBufferCount]
+          );
+          //_.streamBufferAmplitudes = new float[StreamBufferCount];
+          typeof(SoundChannel).GetField("streamBufferAmplitudes", AccessTools.all).SetValue(_,
+            new float[SoundChannel.StreamBufferCount]
+          );
+
+          for (int i = 0; i < SoundChannel.StreamBufferCount; i++)
+          {
+            uint bufferID;
+            Al.GenBuffer(out bufferID);
+            _.streamBuffers[i] = bufferID;
+
+            alError = Al.GetError();
+            if (alError != Al.NoError)
+            {
+              throw new Exception("Failed to generate stream buffers: " + _.debugName + ", " + Al.GetErrorString(alError));
+            }
+
+            if (!Al.IsBuffer(_.streamBuffers[i]))
+            {
+              throw new Exception("Generated streamBuffer[" + i.ToString() + "] is invalid! " + _.debugName);
+            }
+          }
+          _.Sound.Owner.InitUpdateChannelThread();
+          SetProperties();
+        }
+      }
 #if !DEBUG
       }
       catch
@@ -149,7 +163,7 @@ namespace CleanPatches
       finally
       {
 #endif
-        if (_.mutex != null) { Monitor.Exit(_.mutex); }
+      if (_.mutex != null) { Monitor.Exit(_.mutex); }
 #if !DEBUG
       }
 #endif

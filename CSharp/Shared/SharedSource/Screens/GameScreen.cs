@@ -21,42 +21,43 @@ using System;
 using Barotrauma.Sounds;
 using Microsoft.Xna.Framework.Input;
 #endif
+using Barotrauma.Items.Components;
 
 namespace CleanPatches
 {
-  public partial class Mod : IAssemblyPlugin
-  {
-
-    [ThisIsHowToPatchIt]
-    public static void PatchSharedGameScreen()
-    {
-      // i'm not sure that it's working correctly, so use it just for rofl
-      // harmony.Patch(
-      //   original: typeof(GameScreen).GetMethod("Select", AccessTools.all),
-      //   prefix: new HarmonyMethod(typeof(Mod).GetMethod("GameScreen_Select_Replace"))
-      // );
-
-      harmony.Patch(
-        original: typeof(GameScreen).GetMethod("Update", AccessTools.all),
-        prefix: new HarmonyMethod(typeof(Mod).GetMethod("GameScreen_Update_Replace"))
-      );
-    }
-
-    public static bool GameScreen_Select_Replace(GameScreen __instance)
-    {
-      GameScreen _ = __instance;
-
-
-      //base.Select();
-      // just crashes the game
-      //typeof(Screen).GetMethod("Select", AccessTools.all).Invoke(_, new object[] { });
-
-      // ---------------------- Screen.Select ----------------------
-      Screen __ = (Screen)_; // guh
-
-      if (Screen.Selected != null && Screen.Selected != __)
+      public partial class Mod : IAssemblyPlugin
       {
-        Screen.Selected.Deselect();
+
+            [ThisIsHowToPatchIt]
+            public static void PatchSharedGameScreen()
+            {
+                  // i'm not sure that it's working correctly, so use it just for rofl
+                  // harmony.Patch(
+                  //   original: typeof(GameScreen).GetMethod("Select", AccessTools.all),
+                  //   prefix: new HarmonyMethod(typeof(Mod).GetMethod("GameScreen_Select_Replace"))
+                  // );
+
+                  harmony.Patch(
+                    original: typeof(GameScreen).GetMethod("Update", AccessTools.all),
+                    prefix: new HarmonyMethod(typeof(Mod).GetMethod("GameScreen_Update_Replace"))
+                  );
+            }
+
+            public static bool GameScreen_Select_Replace(GameScreen __instance)
+            {
+                  GameScreen _ = __instance;
+
+
+                  //base.Select();
+                  // just crashes the game
+                  //typeof(Screen).GetMethod("Select", AccessTools.all).Invoke(_, new object[] { });
+
+                  // ---------------------- Screen.Select ----------------------
+                  Screen __ = (Screen)_; // guh
+
+                  if (Screen.Selected != null && Screen.Selected != __)
+                  {
+                        Screen.Selected.Deselect();
 #if CLIENT
         GameMain.ParticleManager.ClearParticles();
         GUIContextMenu.CurrentContextMenu = null;
@@ -76,13 +77,13 @@ namespace CleanPatches
         }
         GameMain.ResetIMEWorkaround();
 #endif
-      }
+                  }
 
 #if CLIENT
       GUI.SettingsMenuOpen = false;
 #endif
-      Screen.Selected = __;
-      // ---------------------- Screen.Select ----------------------
+                  Screen.Selected = __;
+                  // ---------------------- Screen.Select ----------------------
 
 
 #if CLIENT
@@ -100,7 +101,7 @@ namespace CleanPatches
       ChatBox.ResetChatBoxOpenState();
 #endif
 
-      MapEntity.ClearHighlightedEntities();
+                  MapEntity.ClearHighlightedEntities();
 
 #if RUN_PHYSICS_IN_SEPARATE_THREAD
       var physicsThread = new Thread(() => _.ExecutePhysics())
@@ -111,12 +112,12 @@ namespace CleanPatches
       physicsThread.Start();
 #endif
 
-      return false;
-    }
+                  return false;
+            }
 
-    public static bool GameScreen_Update_Replace(double deltaTime, GameScreen __instance)
-    {
-      GameScreen _ = __instance;
+            public static bool GameScreen_Update_Replace(double deltaTime, GameScreen __instance)
+            {
+                  GameScreen _ = __instance;
 
 #if RUN_PHYSICS_IN_SEPARATE_THREAD
       _.physicsTime += deltaTime;
@@ -150,23 +151,29 @@ namespace CleanPatches
       GameMain.LightManager?.Update((float)deltaTime);
 #endif
 
-      _.GameTime += deltaTime;
+                  _.GameTime += deltaTime;
 
-      foreach (PhysicsBody body in PhysicsBody.List)
-      {
-        if ((body.Enabled || body.UserData is Character) && body.BodyType != BodyType.Static)
-        {
-          body.Update();
-        }
-      }
-      MapEntity.ClearHighlightedEntities();
+                  foreach (PhysicsBody body in PhysicsBody.ActiveBodyList)
+                  {
+                        body.Update();
+                  }
+                  //update character (colliders) regardless if they're enabled or not, so that the draw position is updated
+                  //necessary to sync the character's position even if the character is ragdolled and the collider is disabled
+                  foreach (var character in Character.CharacterList)
+                  {
+                        if (character.AnimController.Collider is { Enabled: false } or { BodyType: not BodyType.Static })
+                        {
+                              character.AnimController.Collider.Update();
+                        }
+                  }
+                  MapEntity.ClearHighlightedEntities();
 
 #if CLIENT
       var sw = new System.Diagnostics.Stopwatch();
       sw.Start();
 #endif
 
-      GameMain.GameSession?.Update((float)deltaTime);
+                  GameMain.GameSession?.Update((float)deltaTime);
 
 #if CLIENT
       sw.Stop();
@@ -206,8 +213,8 @@ namespace CleanPatches
 
       Character.UpdateAll((float)deltaTime, _.cam);
 #elif SERVER
-            if (Level.Loaded != null) Level.Loaded.Update((float)deltaTime, Camera.Instance);
-            Character.UpdateAll((float)deltaTime, Camera.Instance);
+                  if (Level.Loaded != null) Level.Loaded.Update((float)deltaTime, Camera.Instance);
+                  Character.UpdateAll((float)deltaTime, Camera.Instance);
 #endif
 
 
@@ -217,7 +224,7 @@ namespace CleanPatches
       sw.Restart();
 #endif
 
-      StatusEffect.UpdateAll((float)deltaTime);
+                  StatusEffect.UpdateAll((float)deltaTime);
 
 #if CLIENT
       sw.Stop();
@@ -250,6 +257,10 @@ namespace CleanPatches
             targetPos -= screenOffset / _.cam.Zoom;
           }
         }
+        else if (Barotrauma.Lights.LightManager.ViewTarget is Item item && item.GetComponent<Turret>() is { } turret)
+        {
+            targetPos = turret.GetTransformedBarrelWorldPosition();
+        }
         _.cam.TargetPos = targetPos;
       }
 
@@ -258,23 +269,20 @@ namespace CleanPatches
       Character.Controlled?.UpdateLocalCursor(_.cam);
 #endif
 
-      foreach (Submarine sub in Submarine.Loaded)
-      {
-        sub.SetPrevTransform(sub.Position);
-      }
+                  foreach (Submarine sub in Submarine.Loaded)
+                  {
+                        sub.SetPrevTransform(sub.Position);
+                  }
 
-      foreach (PhysicsBody body in PhysicsBody.List)
-      {
-        if (body.Enabled && body.BodyType != FarseerPhysics.BodyType.Static)
-        {
-          body.SetPrevTransform(body.SimPosition, body.Rotation);
-        }
-      }
+                  foreach (PhysicsBody body in PhysicsBody.ActiveBodyList)
+                  {
+                        body.SetPrevTransform(body.SimPosition, body.Rotation);
+                  }
 
 #if CLIENT
       MapEntity.UpdateAll((float)deltaTime, _.cam);
 #elif SERVER
-      MapEntity.UpdateAll((float)deltaTime, Camera.Instance);
+                  MapEntity.UpdateAll((float)deltaTime, Camera.Instance);
 #endif
 
 #if CLIENT
@@ -282,12 +290,12 @@ namespace CleanPatches
       GameMain.PerformanceCounter.AddElapsedTicks("Update:MapEntity", sw.ElapsedTicks);
       sw.Restart();
 #endif
-      Character.UpdateAnimAll((float)deltaTime);
+                  Character.UpdateAnimAll((float)deltaTime);
 
 #if CLIENT
       Ragdoll.UpdateAll((float)deltaTime, _.cam);
 #elif SERVER
-      Ragdoll.UpdateAll((float)deltaTime, Camera.Instance);
+                  Ragdoll.UpdateAll((float)deltaTime, Camera.Instance);
 #endif
 
 #if CLIENT
@@ -296,10 +304,10 @@ namespace CleanPatches
       sw.Restart();
 #endif
 
-      foreach (Submarine sub in Submarine.Loaded)
-      {
-        sub.Update((float)deltaTime);
-      }
+                  foreach (Submarine sub in Submarine.Loaded)
+                  {
+                        sub.Update((float)deltaTime);
+                  }
 
 #if CLIENT
       sw.Stop();
@@ -308,32 +316,33 @@ namespace CleanPatches
 #endif
 
 #if !RUN_PHYSICS_IN_SEPARATE_THREAD
-      try
-      {
-        GameMain.World.Step((float)Timing.Step);
-      }
-      catch (WorldLockedException e)
-      {
-        string errorMsg = "Attempted to modify the state of the physics simulation while a time step was running.";
-        DebugConsole.ThrowError(errorMsg, e);
-        GameAnalyticsManager.AddErrorEventOnce("GameScreen.Update:WorldLockedException" + e.Message, GameAnalyticsManager.ErrorSeverity.Critical, errorMsg);
-      }
+                  try
+                  {
+                        GameMain.World.Step((float)Timing.Step);
+                  }
+                  catch (WorldLockedException e)
+                  {
+                        string errorMsg = "Attempted to modify the state of the physics simulation while a time step was running.";
+                        DebugConsole.ThrowError(errorMsg, e);
+                        GameAnalyticsManager.AddErrorEventOnce("GameScreen.Update:WorldLockedException" + e.Message, GameAnalyticsManager.ErrorSeverity.Critical, errorMsg);
+                  }
 #endif
 
+                  Character.UpdateAnimAllAfterPhysicsStep();
 
 #if CLIENT
       sw.Stop();
       GameMain.PerformanceCounter.AddElapsedTicks("Update:Physics", sw.ElapsedTicks);
       _.UpdateProjSpecific(deltaTime);
 #endif
-      // Note: moved this to #if CLIENT because on server side UpdateProjSpecific isn't compiled 
-      //_.UpdateProjSpecific(deltaTime);
+                  // Note: moved this to #if CLIENT because on server side UpdateProjSpecific isn't compiled 
+                  //_.UpdateProjSpecific(deltaTime);
 
 #if RUN_PHYSICS_IN_SEPARATE_THREAD
       }
 #endif
 
-      return false;
-    }
-  }
+                  return false;
+            }
+      }
 }

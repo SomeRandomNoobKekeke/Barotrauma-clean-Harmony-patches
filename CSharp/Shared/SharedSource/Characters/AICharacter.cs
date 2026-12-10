@@ -67,21 +67,70 @@ namespace CleanPatches
         return false;
       }
 
-      if (!_.IsRemotePlayer && _.AIController is not HumanAIController)
+      if (_.IsRemotePlayer)
       {
-        float characterDistSqr = _.GetDistanceSqrToClosestPlayer();
-        if (characterDistSqr > MathUtils.Pow2(_.Params.DisableDistance * 0.5f))
-        {
-          _.AnimController.SimplePhysicsEnabled = true;
-        }
-        else if (characterDistSqr < MathUtils.Pow2(_.Params.DisableDistance * 0.5f * 0.9f))
-        {
-          _.AnimController.SimplePhysicsEnabled = false;
-        }
+        //remotely controlled characters should never be in simple-physics mode
+        _.AnimController.SimplePhysicsEnabled = false;
       }
       else
       {
-        _.AnimController.SimplePhysicsEnabled = false;
+        if (Ragdoll.ForceSimplePhysics)
+        {
+          _.AnimController.SimplePhysicsEnabled = true;
+        }
+        else
+        {
+          float simplePhysicsDistance = _.CurrentHull == null ? _.Params.SimplePhysicsDistanceOutdoors : _.Params.SimplePhysicsDistanceIndoors;
+#if SERVER
+          //server bases the simple physics distance on the distance to the closest player
+          float characterDistSqr = _.GetDistanceSqrToClosestPlayer();
+#else
+          //clients base the simple physics distance on the distance to controlled character or camera
+          float characterDistSqr = Vector2.DistanceSquared(Character.Controlled?.WorldPosition ?? Screen.Selected.Cam.WorldViewCenter, _.WorldPosition);
+#endif
+#if CLIENT
+                    //on-screen characters must never be in simple-physics mode client-side, no matter how far from the character or camera
+                    if (!IsOffscreen(distance: 0.0f))
+                    {
+                        _.AnimController.SimplePhysicsEnabled = false;
+                    }
+                    else
+#endif
+          if (characterDistSqr > MathUtils.Pow2(simplePhysicsDistance))
+          {
+            _.AnimController.SimplePhysicsEnabled = true;
+          }
+          //don't re-enable until the character comes to 90% of the distance threshold,
+          //to avoid toggling simple physics on and off when the character is moving around the threshold distance
+          else if (characterDistSqr < MathUtils.Pow2(simplePhysicsDistance * 0.9f))
+          {
+            if (_.Params.SimplePhysicsDistanceOffscreen > 0.0f && GameMain.NetworkMember is not { IsServer: true })
+            {
+              //same thing here: use a higher threshold for disabling simple physics than for enabling it,
+              //to avoid toggling when the character is moving around the threshold distance
+              if (IsOffscreen(distance: _.Params.SimplePhysicsDistanceOffscreen * 1.5f))
+              {
+                _.AnimController.SimplePhysicsEnabled = true;
+
+              }
+              else if (!IsOffscreen(distance: _.Params.SimplePhysicsDistanceOffscreen))
+              {
+                _.AnimController.SimplePhysicsEnabled = false;
+              }
+            }
+            else
+            {
+              _.AnimController.SimplePhysicsEnabled = false;
+            }
+          }
+        }
+
+        bool IsOffscreen(float distance)
+        {
+          return
+              Math.Abs(_.WorldPosition.X - cam.WorldViewCenter.X) > cam.WorldView.Width / 2 + distance ||
+              Math.Abs(_.WorldPosition.Y - cam.WorldViewCenter.Y) > cam.WorldView.Height / 2 + distance;
+        }
       }
 
       if (GameMain.NetworkMember != null && !GameMain.NetworkMember.IsServer) { return false; }

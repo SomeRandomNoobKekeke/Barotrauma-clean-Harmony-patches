@@ -100,6 +100,12 @@ namespace CleanPatches
           pos = head.body.DrawPosition;
           centeredOnHead = true;
         }
+        else if (LightManager.ViewTarget is Item item && item.GetComponent<Turret>() is { } turret)
+        {
+          //offset by how much the barrel pos is offset from the item's position
+          //(don't use the world pos directly, we want to use the interpolated draw positions here)
+          pos += turret.GetTransformedBarrelWorldPosition() - item.WorldPosition;
+        }
 
         Rectangle camView = new Rectangle(cam.WorldView.X, cam.WorldView.Y - cam.WorldView.Height, cam.WorldView.Width, cam.WorldView.Height);
         Matrix shadowTransform = cam.ShaderTransform
@@ -282,7 +288,7 @@ namespace CleanPatches
       {
         if (light.IsBackground || light.CurrentBrightness <= 0.0f) { continue; }
         //draw limb lights at this point, because they were skipped over previously to prevent them from being obstructed
-        if (light.ParentBody?.UserData is Limb limb && !limb.Hide) { light.DrawSprite(spriteBatch, cam); }
+        if (light.ParentBody?.UserData is Limb limb && !limb.HideSprite) { light.DrawSprite(spriteBatch, cam); }
       }
       spriteBatch.End();
 
@@ -300,6 +306,10 @@ namespace CleanPatches
         light.DrawSprite(spriteBatch, cam);
       }
       GameMain.ParticleManager.Draw(spriteBatch, true, null, Barotrauma.Particles.ParticleBlendState.Additive);
+      foreach (var itemComponent in ItemComponent.DrawInLightMap)
+      {
+        itemComponent.Draw(spriteBatch, editing: false);
+      }
       spriteBatch.End();
 
       //draw a black rectangle on hulls to hide background lights behind subs
@@ -516,6 +526,11 @@ namespace CleanPatches
         {
           _.highlightedEntities.Add(Character.Controlled.FocusedCharacter);
         }
+
+        _.highlightedEntities.AddRange(Character.Controlled.HeldItems
+            .SelectMany(static item => item.Components)
+            .SelectMany(static comp => comp.GetEquippedItemHighlights(Character.Controlled)));
+
         foreach (MapEntity me in MapEntity.HighlightedEntities)
         {
           if (me is Item item && item != Character.Controlled.FocusedItem)
@@ -584,12 +599,13 @@ namespace CleanPatches
       {
         if (highlighted is Item item)
         {
-          _.SolidColorEffect.Parameters["blurDistance"].SetValue(0.02f);
-          item.Draw(spriteBatch, false, true);
+          const float ItemBlurDistance = 0.02f;
+          _.SolidColorEffect.Parameters["blurDistance"].SetValue(ItemBlurDistance);
+          item.Draw(spriteBatch, editing: false, back: true, highlightBlurDistance: ItemBlurDistance);
         }
         else if (highlighted is Character character)
         {
-          _.SolidColorEffect.Parameters["blurDistance"].SetValue(0.05f);
+          _.SolidColorEffect.Parameters["blurDistance"].SetValue(0.0f);
           character.Draw(spriteBatch, cam);
         }
       }

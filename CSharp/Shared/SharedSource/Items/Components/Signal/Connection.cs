@@ -46,15 +46,11 @@ namespace CleanPatches
                 wire.RegisterSignal(signal, source: _);
 #endif
         Connection.SendSignalIntoConnection(signal, recipient);
-        GameMain.LuaCs.Hook.Call("signalReceived", signal, recipient);
-        GameMain.LuaCs.Hook.Call("signalReceived." + recipient.item.Prefab.Identifier, signal, recipient);
       }
 
       foreach (CircuitBoxConnection connection in _.CircuitBoxConnections)
       {
         connection.ReceiveSignal(signal);
-        GameMain.LuaCs.Hook.Call("signalReceived", signal, connection.Connection);
-        GameMain.LuaCs.Hook.Call("signalReceived." + connection.Connection.Item.Prefab.Identifier, signal, connection);
       }
       _.enumeratingWires = false;
       foreach (var removedWire in _.removedWires)

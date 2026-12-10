@@ -81,7 +81,7 @@ namespace CleanPatches
     public static void log(object msg, Color? cl = null)
     {
       cl ??= Color.Cyan;
-      LuaCsLogger.LogMessage($"{msg ?? "null"}", cl * 0.8f, cl);
+      DebugConsole.NewMessage($"{msg ?? "null"}", cl);
     }
 
     public void OnLoadCompleted() { }

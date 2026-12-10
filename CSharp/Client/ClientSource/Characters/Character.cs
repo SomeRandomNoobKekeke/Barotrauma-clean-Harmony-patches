@@ -91,7 +91,7 @@ namespace CleanPatches
     {
       Character _ = __instance;
 
-      if (Character.DisableControls || GUI.InputBlockingMenuOpen)
+      if (Character.DisableControls || GUI.InputBlockingMenuOpen || ConversationAction.IsDialogOpen)
       {
         foreach (Key key in _.keys)
         {
@@ -128,7 +128,10 @@ namespace CleanPatches
           }
         }
 
-        _.ShowInteractionLabels = _.keys[(int)InputType.ShowInteractionLabels].Held;
+        _.ShowInteractionLabels =
+          _.keys[(int)InputType.ShowInteractionLabels].Held &&
+          //ShowInteractionLabels is also used for free placement of attachable items, so don't show the labels when placing one
+          _.HeldItems.None(it => it?.GetComponent<Holdable>() is { } holdable && holdable.IsBeingPlacedBy(_));
 
         if (_.ShowInteractionLabels)
         {
@@ -197,7 +200,8 @@ namespace CleanPatches
         }
         else if (Barotrauma.Lights.LightManager.ViewTarget is Item item && item.Prefab.FocusOnSelected)
         {
-          cam.OffsetAmount = targetOffsetAmount = item.Prefab.OffsetOnSelected * item.OffsetOnSelectedMultiplier;
+          cam.OffsetAmount = targetOffsetAmount =
+            item.Prefab.OffsetOnSelected * item.OffsetOnSelectedMultiplier * item.GetOffsetOnSelectedMultiplierFromComponents();
         }
         else if (_.HeldItems.SelectMany(static item => item.GetComponents<Holdable>())
                           .Where(static holdable => holdable.Aimable)

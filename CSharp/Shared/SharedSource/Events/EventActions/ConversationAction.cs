@@ -38,15 +38,24 @@ namespace CleanPatches
 
 
       IEnumerable<Entity> targets = Enumerable.Empty<Entity>();
-      if (!_.TargetTag.IsEmpty && requireTarget)
+      if (requireTarget)
       {
-        targets = _.ParentEvent.GetTargets(_.TargetTag).Where(e => _.IsValidTarget(e, requireTarget));
-        if (!targets.Any()) { __result = true; return false; }
+        if (!_.TargetTag.IsEmpty)
+        {
+          targets = _.ParentEvent.GetTargets(_.TargetTag).Where(e => _.IsValidTarget(e, requireTarget));
+          if (!targets.Any()) { __result = true; return false; }
+        }
+        // Without a TargetTag, the dialog is only shown to the character who interacted with the speaker, so they're the de facto target
+        else if (_.invokingCharacter != null)
+        {
+          if (!_.IsValidTarget(_.invokingCharacter, requireTarget)) { __result = true; return false; }
+          targets = _.invokingCharacter.ToEnumerable();
+        }
       }
 
       if (_.Speaker != null)
       {
-        if (!_.TargetTag.IsEmpty && requireTarget && !_.IgnoreInterruptDistance)
+        if (targets.Any() && !_.IgnoreInterruptDistance)
         {
           if (targets.All(t => Vector2.DistanceSquared(t.WorldPosition, _.Speaker.WorldPosition) > ConversationAction.InterruptDistance * ConversationAction.InterruptDistance)) { __result = true; return false; }
         }
@@ -54,7 +63,14 @@ namespace CleanPatches
         {
           __result = true; return false;
         }
-        __result = _.Speaker.Removed || _.Speaker.IsDead || _.Speaker.IsIncapacitated; return false;
+        __result =
+            _.Speaker.Removed ||
+            _.Speaker.IsDead ||
+            // Don't interrupt yet if the speaker just falls unconscious before the conversation even starts, since they can still
+            // be revived and have the conversation be started with them
+            (_.dialogOpened && _.Speaker.IsIncapacitated);
+
+        return false;
       }
 
       __result = false; return false;

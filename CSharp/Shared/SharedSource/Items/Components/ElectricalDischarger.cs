@@ -35,16 +35,32 @@ namespace CleanPatches
     {
       ElectricalDischarger _ = __instance;
 
-      _.reloadTimer = _.Reload;
       _.ApplyStatusEffects(ActionType.OnUse, 1.0f);
-      _.FindNodes(_.item.WorldPosition, _.Range);
-      if (_.attack != null)
+      if (!_.CheckPower())
+      {
+        // Do another check for the power, because the OnUse status effect might change the power consumption (does not happen in the vanilla content though)
+        return false;
+      }
+      _.reloadTimer = _.Reload;
+      // Set the timer again because the status effect might have changed it. Otherwise, it would apply only on the next discharge.
+      _.timer = _.CurrentDischargeDuration;
+      if (_.PowerConsumption > 0)
+      {
+        _.TakePower();
+      }
+      _.FindNodes(_.item.WorldPosition, _.CurrentRange);
+      Attack activeAttack = _.Attack;
+      if (activeAttack != null)
       {
         foreach ((Character character, ElectricalDischarger.Node node) in _.charactersInRange)
         {
           if (character == null || character.Removed) { continue; }
-          character.ApplyAttack(_.user, node.WorldPosition, _.attack, MathHelper.Clamp(_.Voltage, 1.0f, ElectricalDischarger.MaxOverVoltageFactor),
-              impulseDirection: character.WorldPosition - node.WorldPosition);
+
+          float voltageFactor = MathHelper.Clamp(_.Voltage, 1.0f, Powered.MaxOverVoltageFactor);
+          Limb targetLimb = character.AnimController.Limbs.MinBy(l => Vector2.DistanceSquared(l.WorldPosition, node.WorldPosition));
+          character.ApplyAttack(_.user, node.WorldPosition, activeAttack, voltageFactor,
+              impulseDirection: character.WorldPosition - node.WorldPosition, targetLimb: targetLimb);
+          activeAttack.ApplyStatusEffects(ActionType.OnSuccess, _.user, targetLimb, node.WorldPosition, voltageFactor);
         }
       }
 

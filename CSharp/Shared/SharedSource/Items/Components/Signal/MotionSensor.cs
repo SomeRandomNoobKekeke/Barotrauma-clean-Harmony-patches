@@ -64,7 +64,8 @@ namespace CleanPatches
       float broadRangeX = Math.Max(_.rangeX * 2, 500);
       float broadRangeY = Math.Max(_.rangeY * 2, 500);
 
-      if (_.item.CurrentHull == null && _.item.Submarine != null && _.Target.HasFlag(MotionSensor.TargetType.Wall))
+      if (_.item.CurrentHull == null && _.item.Submarine != null &&
+                (_.triggerFromWalls || _.triggerFromSubs || _.triggerFromOutposts))
       {
         if (Level.Loaded != null && (Math.Abs(_.item.Submarine.Velocity.X) > _.MinimumVelocity || Math.Abs(_.item.Submarine.Velocity.Y) > _.MinimumVelocity))
         {
@@ -95,6 +96,12 @@ namespace CleanPatches
         {
           if (sub == _.item.Submarine) { continue; }
 
+          if (!_.triggerFromWalls)
+          {
+            if (!_.triggerFromOutposts && sub.Info.IsOutpost) { continue; }
+            if (!_.triggerFromSubs && sub.Info.Type is SubmarineType.Player or SubmarineType.AIControlled) { continue; }
+          }
+
           Vector2 relativeVelocity = _.item.Submarine.Velocity - sub.Velocity;
           if (Math.Abs(relativeVelocity.X) < _.MinimumVelocity && Math.Abs(relativeVelocity.Y) < _.MinimumVelocity) { continue; }
 
@@ -119,35 +126,36 @@ namespace CleanPatches
         }
       }
 
-      bool hasTriggers = _.triggerFromHumans || _.triggerFromPets || _.triggerFromMonsters;
-      if (!hasTriggers) { return false; }
-      foreach (Character character in Character.CharacterList)
+      bool hasCharacterTriggers = _.triggerFromHumans || _.triggerFromPets || _.triggerFromMonsters;
+      if (hasCharacterTriggers)
       {
-        //ignore characters that have spawned a second or less ago
-        //makes it possible to detect when a spawned character moves without triggering the detector immediately as the ragdoll spawns and drops to the ground
-        if (character.SpawnTime > Timing.TotalTime - 1.0) { continue; }
-
-        if (!_.TriggersOn(character)) { continue; }
-
-        //do a rough check based on the position of the character's collider first
-        //before the more accurate limb-based check
-        if (Math.Abs(character.WorldPosition.X - detectPos.X) > broadRangeX || Math.Abs(character.WorldPosition.Y - detectPos.Y) > broadRangeY)
+        foreach (Character character in Character.CharacterList)
         {
-          continue;
-        }
+          //ignore characters that have spawned a second or less ago
+          //makes it possible to detect when a spawned character moves without triggering the detector immediately as the ragdoll spawns and drops to the ground
+          if (character.SpawnTime > Timing.TotalTime - 1.0) { continue; }
 
-        foreach (Limb limb in character.AnimController.Limbs)
-        {
-          if (limb.IsSevered) { continue; }
-          if (limb.LinearVelocity.LengthSquared() < _.MinimumVelocity * _.MinimumVelocity) { continue; }
-          if (MathUtils.CircleIntersectsRectangle(limb.WorldPosition, ConvertUnits.ToDisplayUnits(limb.body.GetMaxExtent()), detectRect))
+          if (!_.TriggersOn(character)) { continue; }
+
+          //do a rough check based on the position of the character's collider first
+          //before the more accurate limb-based check
+          if (Math.Abs(character.WorldPosition.X - detectPos.X) > broadRangeX || Math.Abs(character.WorldPosition.Y - detectPos.Y) > broadRangeY)
           {
-            _.MotionDetected = true;
-            return false;
+            continue;
+          }
+
+          foreach (Limb limb in character.AnimController.Limbs)
+          {
+            if (limb.IsSevered) { continue; }
+            if (limb.LinearVelocity.LengthSquared() < _.MinimumVelocity * _.MinimumVelocity) { continue; }
+            if (MathUtils.CircleIntersectsRectangle(limb.WorldPosition, ConvertUnits.ToDisplayUnits(limb.body.GetMaxExtent()), detectRect))
+            {
+              _.MotionDetected = true;
+              return false;
+            }
           }
         }
       }
-
       return false;
     }
 

@@ -38,11 +38,7 @@ namespace CleanPatches
     {
       ItemContainer _ = __instance;
 
-      if (!string.IsNullOrEmpty(_.SpawnWithId) && !_.alwaysContainedItemsSpawned)
-      {
-        _.SpawnAlwaysContainedItems();
-        _.alwaysContainedItemsSpawned = true;
-      }
+      _.TrySpawnAlwaysContainedItems();
 
       if (_.hasSignalConnections)
       {

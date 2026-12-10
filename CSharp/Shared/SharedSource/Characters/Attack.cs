@@ -71,53 +71,9 @@ namespace CleanPatches
 
       Vector2 impulseDirection = _.GetImpulseDirection(targetLimb, worldPosition, _.SourceItem);
       var attackResult = targetLimb.character.ApplyAttack(attacker, worldPosition, _, deltaTime, impulseDirection, playSound, targetLimb, penetration);
-      var conditionalEffectType = attackResult.Damage > 0.0f ? ActionType.OnSuccess : ActionType.OnFailure;
+      ActionType conditionalEffectType = attackResult.Damage > 0.0f ? ActionType.OnSuccess : ActionType.OnFailure;
 
-      foreach (StatusEffect effect in _.statusEffects)
-      {
-        effect.sourceBody = sourceBody;
-        if (effect.HasTargetType(StatusEffect.TargetType.This) || effect.HasTargetType(StatusEffect.TargetType.Character))
-        {
-          effect.Apply(conditionalEffectType, deltaTime, attacker, sourceLimb ?? attacker as ISerializableEntity);
-          effect.Apply(ActionType.OnUse, deltaTime, attacker, sourceLimb ?? attacker as ISerializableEntity);
-        }
-        if (effect.HasTargetType(StatusEffect.TargetType.Parent))
-        {
-          effect.Apply(conditionalEffectType, deltaTime, attacker, attacker);
-          effect.Apply(ActionType.OnUse, deltaTime, attacker, attacker);
-        }
-        if (effect.HasTargetType(StatusEffect.TargetType.UseTarget))
-        {
-          effect.Apply(conditionalEffectType, deltaTime, targetLimb.character, targetLimb.character);
-          effect.Apply(ActionType.OnUse, deltaTime, targetLimb.character, targetLimb.character);
-        }
-        if (effect.HasTargetType(StatusEffect.TargetType.Limb))
-        {
-          effect.Apply(conditionalEffectType, deltaTime, targetLimb.character, targetLimb);
-          effect.Apply(ActionType.OnUse, deltaTime, targetLimb.character, targetLimb);
-        }
-        if (effect.HasTargetType(StatusEffect.TargetType.AllLimbs))
-        {
-          var targets = targetLimb.character.AnimController.Limbs;
-          effect.Apply(conditionalEffectType, deltaTime, targetLimb.character, targets);
-          effect.Apply(ActionType.OnUse, deltaTime, targetLimb.character, targets);
-        }
-        if (effect.HasTargetType(StatusEffect.TargetType.NearbyItems) ||
-            effect.HasTargetType(StatusEffect.TargetType.NearbyCharacters))
-        {
-          _.targets.Clear();
-          effect.AddNearbyTargets(worldPosition, _.targets);
-          effect.Apply(conditionalEffectType, deltaTime, targetLimb.character, _.targets);
-          effect.Apply(ActionType.OnUse, deltaTime, targetLimb.character, _.targets);
-        }
-        if (effect.HasTargetType(StatusEffect.TargetType.Contained))
-        {
-          _.targets.Clear();
-          _.targets.AddRange(attacker.Inventory.AllItems);
-          effect.Apply(conditionalEffectType, deltaTime, attacker, _.targets);
-          effect.Apply(ActionType.OnUse, deltaTime, attacker, _.targets);
-        }
-      }
+      _.ApplyStatusEffects(conditionalEffectType, attacker, targetLimb, worldPosition, deltaTime, playSound, sourceBody, sourceLimb);
 
       __result = attackResult;
       return false;

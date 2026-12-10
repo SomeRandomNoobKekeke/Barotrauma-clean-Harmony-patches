@@ -112,7 +112,7 @@ namespace CleanPatches
             if (targetCharacter != null && !targetCharacter.Removed)
             {
               ActionType? actionType = null;
-              if (element.Entity is Item item && item.UseInHealthInterface) { actionType = element.Parent.type; }
+              if (element.Entity is Item item && item.UseInHealthInterface) { actionType = element.Parent.Type; }
               float reduceAmount = amount * element.Parent.GetAfflictionMultiplier(element.Entity, targetCharacter, deltaTime);
               float prevVitality = targetCharacter.Vitality;
               if (targetLimb != null)

@@ -165,21 +165,38 @@ namespace CleanPatches
       {
         if (Level.Loaded.StartLocation?.Type is { ShowSonarMarker: true })
         {
-          _.DrawMarker(spriteBatch,
-              Level.Loaded.StartLocation.DisplayName.Value,
-              (Level.Loaded.StartOutpost != null ? "outpost" : "location").ToIdentifier(),
-              "startlocation",
-              Level.Loaded.StartExitPosition, transducerCenter,
-              _.DisplayScale, _.center, _.DisplayRadius);
+          DrawOutpostMarker(Level.Loaded.StartLocation, Level.Loaded.StartOutpost, "startlocation", Level.Loaded.StartExitPosition);
         }
 
         if (Level.Loaded is { EndLocation.Type.ShowSonarMarker: true, Type: LevelData.LevelType.LocationConnection })
         {
+          DrawOutpostMarker(Level.Loaded.EndLocation, Level.Loaded.EndOutpost, "endlocation", Level.Loaded.EndExitPosition);
+        }
+
+        void DrawOutpostMarker(Location location, Submarine outpost, string identifier, Vector2 position)
+        {
+          //if there's a docking port in the outpost, draw the marker at its x-position to guide the sub to where they'll dock
+          var outpostDockingPort = DockingPort.List.FirstOrDefault(d => d.Item.Submarine == outpost && !d.Docked);
+          if (outpostDockingPort != null)
+          {
+            position.X = outpostDockingPort.Item.WorldPosition.X;
+          }
+
+          Identifier entranceTag =
+              outpost?.Info.OutpostGenerationParams is { } outpostGenParams && !outpostGenParams.EntranceTag.IsEmpty ?
+                  outpostGenParams.EntranceTag :
+                  "OutpostEntrance".ToIdentifier();
+
+          string label =
+                  !Level.IsLoadedOutpost && outpost != null && outpost.Info.OutpostTags.Contains(entranceTag) ?
+                  TextManager.GetWithVariable("sonarlabel.outpostentrance", "[locationname]", location.DisplayName.Value).Value :
+                  location.DisplayName.Value;
+
           _.DrawMarker(spriteBatch,
-              Level.Loaded.EndLocation.DisplayName.Value,
-              (Level.Loaded.EndOutpost != null ? "outpost" : "location").ToIdentifier(),
-              "endlocation",
-              Level.Loaded.EndExitPosition, transducerCenter,
+              label,
+              (outpost != null ? "outpost" : "location").ToIdentifier(),
+              identifier,
+              position, transducerCenter,
               _.DisplayScale, _.center, _.DisplayRadius);
         }
 
@@ -198,8 +215,8 @@ namespace CleanPatches
         if (GameMain.NetworkMember is { } networkMember && GameMain.GameSession?.GameMode is PvPMode)
         {
           if (networkMember.ServerSettings.TrackOpponentInPvP
-              && Submarine.MainSubs[0] is { } coalitionSub
-              && Submarine.MainSubs[1] is { } separatistSub
+              && Submarine.MainSub is { } coalitionSub
+              && Submarine.AnotherMainSub is { } separatistSub
               && Character.Controlled is { } player)
           {
             Submarine whichSubToDraw = player.TeamID switch
