@@ -84,7 +84,7 @@ namespace CleanPatches
             if (battery.Item.Repairables.Average(r => r.DegreeOfSuccess(character)) > 0.4f)
             {
               objective.AddSubObjective(new AIObjectiveRepairItem(character, battery.Item, objective.objectiveManager, isPriority: true));
-              return false;
+              __result = false; return false;
             }
             else
             {
@@ -94,11 +94,11 @@ namespace CleanPatches
             }
           }
         }
-        if (batteryToLoad == null) { return true; }
+        if (batteryToLoad == null) { __result = true; return false; }
         if (batteryToLoad.RechargeSpeed < batteryToLoad.MaxRechargeSpeed * 0.4f)
         {
           objective.AddSubObjective(new AIObjectiveOperateItem(batteryToLoad, character, objective.objectiveManager, option: Identifier.Empty, requireEquip: false));
-          return false;
+          __result = false; return false;
         }
         if (lowestCharge <= 0 && batteryToLoad.Item.ConditionPercentage > 0)
         {
@@ -184,7 +184,7 @@ namespace CleanPatches
                 identifier: "cannotloadturret".ToIdentifier(),
                 minDurationBetweenSimilar: 30.0f);
           }
-          return true;
+          __result = true; return false;
         }
         if (objective.SubObjectives.None())
         {
@@ -199,7 +199,7 @@ namespace CleanPatches
           }
           loadItemsObjective.Abandoned += CheckRemainingAmmo;
           loadItemsObjective.Completed += CheckRemainingAmmo;
-          return false;
+          __result = false; return false;
 
           void CheckRemainingAmmo()
           {
@@ -226,7 +226,7 @@ namespace CleanPatches
         }
         if (objective.SubObjectives.Any())
         {
-          return false;
+          __result = false; return false;
         }
       }
 
@@ -480,11 +480,11 @@ namespace CleanPatches
         }
       }
 
-      if (targetPos == null) { return false; }
+      if (targetPos == null) { __result = false; return false; }
       // Force the highest priority so that we don't change the objective while targeting enemies.
       objective.ForceHighestPriority = true;
 #if CLIENT
-            _.debugDrawTargetPos = targetPos.Value;
+      _.debugDrawTargetPos = targetPos.Value;
 #endif
       if (closestEnemy != null && character.AIController.SelectedAiTarget != closestEnemy.AiTarget)
       {
@@ -589,7 +589,7 @@ namespace CleanPatches
           }
         }
 
-        if (!canShoot) { return false; }
+        if (!canShoot) { __result = false; return false; }
         if (character.IsOnPlayerTeam)
         {
           character.Speak(TextManager.Get("DialogFireTurret").Value,
@@ -598,7 +598,7 @@ namespace CleanPatches
         }
         character.SetInput(InputType.Shoot, true, true);
       }
-      return false;
+      __result = false; return false;
     }
 
 
