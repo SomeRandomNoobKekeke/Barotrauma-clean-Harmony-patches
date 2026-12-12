@@ -121,7 +121,7 @@ namespace CleanPatches
 
       if (item.ParentInventory != null)
       {
-        return _.CanAccessInventory(item.ParentInventory);
+        __result = _.CanAccessInventory(item.ParentInventory); return false;
       }
 
       Wire wire = item.GetComponent<Wire>();
@@ -135,15 +135,15 @@ namespace CleanPatches
         //and it's disconnected from the other end
         if (wire.Connections[0]?.Item != null && _.SelectedItem == wire.Connections[0].Item)
         {
-          return wire.Connections[1] == null;
+          __result = wire.Connections[1] == null; return false;
         }
         if (wire.Connections[1]?.Item != null && _.SelectedItem == wire.Connections[1].Item)
         {
-          return wire.Connections[0] == null;
+          __result = wire.Connections[0] == null; return false;
         }
         if (_.SelectedItem?.GetComponent<ConnectionPanel>()?.DisconnectedWires.Contains(wire) ?? false)
         {
-          return wire.Connections[0] == null && wire.Connections[1] == null;
+          __result = wire.Connections[0] == null && wire.Connections[1] == null; return false;
         }
       }
 
@@ -270,7 +270,7 @@ namespace CleanPatches
         }
         else
         {
-          return itemCenterVisible;
+          __result = itemCenterVisible; return false;
         }
       }
 
