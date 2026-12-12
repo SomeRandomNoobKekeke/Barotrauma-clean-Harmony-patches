@@ -49,9 +49,9 @@ namespace CleanPatches
         {
           inWater = true;
         }
-        SoundPlayer.PlaySound(inWater ? "footstep_water" : limb.HitSoundTag, limb.WorldPosition, hullGuess: _.character.CurrentHull);
+        SoundPlayer.PlaySound(inWater ? "footstep_water" : limb.HitSoundTag, limb.WorldPosition, volume: limb.HitSoundVolume, hullGuess: _.character.CurrentHull);
       }
-      foreach (WearableSprite wearable in limb.WearingItems)
+      foreach (WearableSprite wearable in limb.ActiveWearingItems)
       {
         if (limb.type == wearable.Limb && !string.IsNullOrWhiteSpace(wearable.Sound))
         {

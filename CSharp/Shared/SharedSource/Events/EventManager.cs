@@ -57,10 +57,10 @@ namespace CleanPatches
       _.CalculateCurrentIntensity(deltaTime);
 
 #if DEBUG && SERVER
-      if (DateTime.Now > nextIntensityLogTime)
+      if (DateTime.Now > _.nextIntensityLogTime)
       {
-          DebugConsole.NewMessage("EventManager intensity: " + (int)Math.Round(_.currentIntensity * 100) + " %");
-          nextIntensityLogTime = DateTime.Now + new TimeSpan(0, minutes: 1, seconds: 0);
+        DebugConsole.NewMessage("EventManager intensity: " + (int)Math.Round(_.currentIntensity * 100) + " %");
+        _.nextIntensityLogTime = DateTime.Now + new TimeSpan(0, minutes: 1, seconds: 0);
       }
 #endif
 

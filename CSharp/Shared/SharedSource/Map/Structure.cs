@@ -110,7 +110,7 @@ namespace CleanPatches
     {
       Structure _ = __instance;
 
-      if (_.Submarine != null && _.Submarine.GodMode || (_.Indestructible && !isNetworkEvent)) { return false; }
+      if (_.Submarine is { GodMode: true } || (_.Indestructible && !isNetworkEvent)) { return false; }
       if (!_.HasBody) { return false; }
       if (!MathUtils.IsValid(damage)) { return false; }
 
@@ -202,11 +202,11 @@ namespace CleanPatches
           bool rotatedEnoughToChangeOrientation = (MathUtils.WrapAngleTwoPi(_.RotationRad - MathHelper.PiOver4) % MathHelper.Pi < MathHelper.PiOver2);
           if (rotatedEnoughToChangeOrientation)
           {
-            var center = gapRect.Location + gapRect.Size.FlipY() / new Point(2);
-            var topLeft = gapRect.Location;
-            var diff = topLeft - center;
+            Point center = gapRect.Location + gapRect.Size.FlipY() / new Point(2);
+            Point topLeft = gapRect.Location;
+            Point diff = topLeft - center;
             diff = diff.FlipY().YX().FlipY();
-            var newTopLeft = diff + center;
+            Point newTopLeft = diff + center;
             gapRect = new Rectangle(newTopLeft, gapRect.Size.YX());
           }
           bool horizontalGap = rotatedEnoughToChangeOrientation
@@ -277,6 +277,13 @@ namespace CleanPatches
 
       if (damageDiff != 0.0f)
       {
+        if (GameMain.GameSession is { } gameSession)
+        {
+          foreach (var mission in gameSession.Missions)
+          {
+            mission.StructureDamaged(_, damageDiff, attacker);
+          }
+        }
         _.OnHealthChanged?.Invoke(attacker, damageDiff);
         if (attacker != null)
         {

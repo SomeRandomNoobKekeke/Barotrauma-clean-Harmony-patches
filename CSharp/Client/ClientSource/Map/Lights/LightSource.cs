@@ -72,7 +72,7 @@ namespace CleanPatches
           if (_.verts == null)
           {
 #if DEBUG
-            DebugConsole.ThrowError($"Failed to generate vertices for a light source. Range: {_.Range}, color: {_.Color}, brightness: {_.CurrentBrightness}, parent: {ParentBody?.UserData ?? "Unknown"}");
+            DebugConsole.ThrowError($"Failed to generate vertices for a light source. Range: {_.Range}, color: {_.Color}, brightness: {_.CurrentBrightness}, parent: {_.ParentBody?.UserData ?? "Unknown"}");
 #endif
             _.Enabled = false;
             return false;

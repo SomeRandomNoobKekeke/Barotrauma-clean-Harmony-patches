@@ -1,4 +1,11 @@
-## Updated to v1.12.6.0 (Spring Update 2026)
+## Updated to v1.15.38.1 (DLC Companion Update Hotfix 1)
+
+It was updated from luatrauma to vanilla so i might've missed some lua stuff  
+
+Also it might be the last update, i reworked the main consumer "showperf extensions" to not depend on them
+I've updated this only because uber explicitly asked me to  
+
+Idk if anyone actually depend on this, someone should automate this, it's very taxing to update
 
 ## What is this?
 C# mod for Barotrauma that replaces Barotrauma code with identical Harmony patches
@@ -23,6 +30,11 @@ Secret method:
 - Add _. to all missing var names
 - Still missing names? Add OriginalClassType. to missing vars
 - Improvise
+
+Optional:
+- Add using static of the target class
+- Copy paste il from ILSpy, it's ugly but often works out of the box
+- use https://github.com/SomeRandomNoobKekeke/External-Compilers/tree/main/Companion%20Project for faster ide hint, nuget a lil outdated, ask barodevs why
 
 Sometimes there are calls to base classes, and you might not have access to base classes, sometimes vars are passed by ref, some methods might get inlined, types defined in nested namespace might not see Barotrauma namespace for some reason, and so on
 

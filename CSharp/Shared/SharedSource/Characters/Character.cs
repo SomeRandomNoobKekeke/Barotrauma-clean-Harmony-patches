@@ -94,16 +94,15 @@ namespace CleanPatches
           typeof(Item),
           typeof(float).MakeByRefType(),
           typeof(bool),
+          typeof(bool),
         }),
         prefix: new HarmonyMethod(typeof(Mod).GetMethod("Character_CanInteractWith_Item_Replace"))
       );
     }
 
-
-    public static bool Character_CanInteractWith_Item_Replace(Character __instance, ref bool __result, Item item, out float distanceToItem, bool checkLinked)
+    public static bool Character_CanInteractWith_Item_Replace(Character __instance, ref bool __result, Item item, out float distanceToItem, bool checkLinked, bool allowHiddenItems = false)
     {
       Character _ = __instance;
-
 
       distanceToItem = -1.0f;
 
@@ -111,14 +110,14 @@ namespace CleanPatches
 #if CLIENT
       if (Screen.Selected == GameMain.SubEditorScreen) { hidden = false; }
 #endif
-
       Controller controller = item.GetComponent<Controller>();
       if (controller != null && _.IsAnySelectedItem(item) && controller.IsAttachedUser(_))
       {
         __result = true; return false;
       }
 
-      if (!_.CanInteract || hidden || !item.IsInteractable(_)) { __result = false; return false; }
+      if (!allowHiddenItems && hidden) { __result = false; return false; }
+      if (!_.CanInteract || !item.IsInteractable(_, allowHiddenItems)) { __result = false; return false; }
 
       if (item.ParentInventory != null)
       {
@@ -178,7 +177,8 @@ namespace CleanPatches
       var heldItem2 = _.Inventory?.GetItemInLimbSlot(InvSlotType.LeftHand);
       if (heldItem2?.GetComponent<RemoteController>()?.TargetItem == item) { __result = true; return false; }
 
-      Vector2 characterDirection = Vector2.Transform(Vector2.UnitY, Matrix.CreateRotationZ(_.AnimController.Collider.Rotation));
+      Vector2 characterDirection = Vector2.Transform(
+          _.AnimController.RagdollParams.IsSpritesheetOrientationHorizontal ? -Vector2.UnitX : Vector2.UnitY, Matrix.CreateRotationZ(_.AnimController.Collider.Rotation));
 
       Vector2 upperBodyPosition = _.Position + (characterDirection * 20.0f);
       Vector2 lowerBodyPosition = _.Position - (characterDirection * 60.0f);
@@ -246,7 +246,7 @@ namespace CleanPatches
       if (!item.Prefab.InteractThroughWalls && Screen.Selected != GameMain.SubEditorScreen && !insideTrigger && !closeEnoughToIgnoreVisibilityCheck)
       {
         var body = Submarine.CheckVisibility(_.SimPosition, itemPosition, ignoreLevel: true);
-        bool itemCenterVisible = CheckBody(body, item);
+        bool itemCenterVisible = CanInteractWithItemThroughBody(body, item);
 
         if (!itemCenterVisible && item.Prefab.RequireCursorInsideTrigger)
         {
@@ -265,7 +265,7 @@ namespace CleanPatches
             Vector2 closest = ToolBox.GetClosestPointOnRectangle(simRect, _.SimPosition);
             var triggerBody = Submarine.CheckVisibility(_.SimPosition, closest, ignoreLevel: true);
 
-            if (CheckBody(triggerBody, item)) { __result = true; return false; }
+            if (CanInteractWithItemThroughBody(triggerBody, item)) { __result = true; return false; }
           }
         }
         else
@@ -276,20 +276,34 @@ namespace CleanPatches
 
       __result = true; return false;
 
-      static bool CheckBody(Body body, Item item)
+      bool CanInteractWithItemThroughBody(Body body, Item item)
       {
         if (body is null) { return true; }
+
         var otherItem = body.UserData as Item ?? (body.UserData as ItemComponent)?.Item;
-        if (otherItem != item &&
-            (body.UserData as ItemComponent)?.Item != item &&
-            /*allow interacting through open doors (e.g. duct blocks' colliders stay active despite being open)*/
-            otherItem?.GetComponent<Door>() is not { IsOpen: true } &&
-            Submarine.LastPickedFixture?.UserData as Item != item)
+
+        if (otherItem == item ||
+            (body.UserData as ItemComponent)?.Item == item ||
+            Submarine.LastPickedFixture?.UserData as Item == item)
         {
-          return false;
+          // The body belongs to the item that we are interacting with, allow
+          return true;
         }
 
-        return true;
+        if (otherItem?.GetComponent<Door>() is { IsOpen: true })
+        {
+          // Allow interacting through open doors (e.g. duct blocks' colliders stay active despite being open)
+          return true;
+        }
+
+        if (otherItem?.GetComponent<SelectiveColliderComponent>() is SelectiveColliderComponent selectiveCollider &&
+            !selectiveCollider.ShouldBlockCharacter(_))
+        {
+          // Allow interacting through selective colliders that allow this character to pass through
+          return true;
+        }
+
+        return false;
       }
 
       static Vector2 GetPosition(Submarine submarine, Item item, Vector2 simPosition)
@@ -318,8 +332,6 @@ namespace CleanPatches
 
         return position;
       }
-
-
     }
 
 
@@ -389,9 +401,13 @@ namespace CleanPatches
 
               if (_.focusedItem != null)
               {
+                //pets' "play" interaction can interfere with interacting with items, so let's remove focus from the pet if the cursor is closer to a highlighted item
+                bool characterHasSpecialInteraction =
+                    _.FocusedCharacter != null &&
+                    (_.FocusedCharacter.IsPet || _.FocusedCharacter.CampaignInteractionType != CampaignMode.InteractionType.None);
+
                 if (_.focusedItem.CampaignInteractionType != CampaignMode.InteractionType.None ||
-                    /*pets' "play" interaction can interfere with interacting with items, so let's remove focus from the pet if the cursor is closer to a highlighted item*/
-                    _.FocusedCharacter is { IsPet: true } && Vector2.DistanceSquared(_.focusedItem.SimPosition, mouseSimPos) < Vector2.DistanceSquared(_.FocusedCharacter.SimPosition, mouseSimPos))
+                    characterHasSpecialInteraction && Vector2.DistanceSquared(_.focusedItem.SimPosition, mouseSimPos) < Vector2.DistanceSquared(_.FocusedCharacter.SimPosition, mouseSimPos))
                 {
                   _.FocusedCharacter = null;
                 }
@@ -568,7 +584,7 @@ namespace CleanPatches
       return false;
     }
 
-    public static bool Character_ApplyStatusEffects_Replace(Character __instance, ActionType actionType, float deltaTime)
+    public static bool Character_ApplyStatusEffects_Replace(Character __instance, ActionType actionType, float deltaTime, Limb targetLimb = null, ISerializableEntity useTarget = null)
     {
       Character _ = __instance;
 
@@ -584,7 +600,10 @@ namespace CleanPatches
       {
         foreach (StatusEffect statusEffect in statusEffectList)
         {
-          if (statusEffect.type == ActionType.OnDamaged)
+          bool targetsNearbyEntities =
+              statusEffect.HasTargetType(StatusEffect.TargetType.NearbyItems) ||
+              statusEffect.HasTargetType(StatusEffect.TargetType.NearbyCharacters);
+          if (statusEffect.Type == ActionType.OnDamaged)
           {
             if (!statusEffect.HasRequiredAfflictions(_.LastDamage)) { continue; }
             if (statusEffect.OnlyWhenDamagedByPlayer)
@@ -595,12 +614,22 @@ namespace CleanPatches
               }
             }
           }
-          if (statusEffect.HasTargetType(StatusEffect.TargetType.NearbyItems) ||
-              statusEffect.HasTargetType(StatusEffect.TargetType.NearbyCharacters))
+          if (targetsNearbyEntities)
           {
             _.targets.Clear();
             statusEffect.AddNearbyTargets(_.WorldPosition, _.targets);
+            if (_.targets.Any())
+            {
+              if (statusEffect.HasTargetType(StatusEffect.TargetType.This) || statusEffect.HasTargetType(StatusEffect.TargetType.Character))
+              {
+                _.targets.Add(_);
+              }
+            }
             statusEffect.Apply(actionType, deltaTime, _, _.targets);
+          }
+          else if (targetLimb != null && statusEffect.HasTargetType(StatusEffect.TargetType.Limb))
+          {
+            ApplyToLimb(actionType, deltaTime, statusEffect, _, targetLimb);
           }
           else if (statusEffect.targetLimbs != null)
           {
@@ -647,13 +676,25 @@ namespace CleanPatches
               ApplyToLimb(actionType, deltaTime, statusEffect, character: _, limb);
             }
           }
-          if (statusEffect.HasTargetType(StatusEffect.TargetType.This) || statusEffect.HasTargetType(StatusEffect.TargetType.Character))
+          //targeting self is already handled earlier in the method if we're also targeting nearby entities (passing self + the nearby entities to the Apply method in one go)
+          if ((statusEffect.HasTargetType(StatusEffect.TargetType.This) || statusEffect.HasTargetType(StatusEffect.TargetType.Character)) && !targetsNearbyEntities)
           {
             statusEffect.Apply(actionType, deltaTime, _, _);
           }
           if (statusEffect.HasTargetType(StatusEffect.TargetType.Hull) && _.CurrentHull != null)
           {
             statusEffect.Apply(actionType, deltaTime, _, _.CurrentHull);
+          }
+          if (statusEffect.HasTargetType(StatusEffect.TargetType.UseTarget) && useTarget != null)
+          {
+            statusEffect.Apply(actionType, deltaTime, _, target: useTarget);
+          }
+          if (statusEffect.HasTargetType(StatusEffect.TargetType.Contained) && _.Inventory != null)
+          {
+            foreach (var item in _.Inventory.AllItemsMod)
+            {
+              statusEffect.Apply(actionType, deltaTime, _, item.AllPropertyObjects);
+            }
           }
         }
         if (actionType != ActionType.OnDamaged && actionType != ActionType.OnSevered)
@@ -694,11 +735,6 @@ namespace CleanPatches
 
       if (_.Removed) { __result = new AttackResult(); return false; }
 
-      AttackResult? retAttackResult = GameMain.LuaCs.Hook.Call<AttackResult?>("character.damageLimb", _, worldPosition, hitLimb, afflictions, stun, playSound, attackImpulse, attacker, damageMultiplier, allowStacking, penetration, shouldImplode);
-      if (retAttackResult != null)
-      {
-        __result = retAttackResult.Value; return false;
-      }
 
       _.SetStun(stun);
 
@@ -719,12 +755,12 @@ namespace CleanPatches
         Vector2 diff = dir;
         if (diff == Vector2.Zero) { diff = Rand.Vector(1.0f); }
         Vector2 hitPos = hitLimb.SimPosition + ConvertUnits.ToSimUnits(diff);
-        hitLimb.body.ApplyLinearImpulse(attackImpulse, hitPos, maxVelocity: NetConfig.MaxPhysicsBodyVelocity * 0.5f);
+        hitLimb.body?.ApplyLinearImpulse(attackImpulse, hitPos, maxVelocity: NetConfig.MaxPhysicsBodyVelocity * 0.5f);
         var mainLimb = hitLimb.character.AnimController.MainLimb;
         if (hitLimb != mainLimb)
         {
           // Always add force to mainlimb
-          mainLimb.body.ApplyLinearImpulse(attackImpulse, hitPos, maxVelocity: NetConfig.MaxPhysicsBodyVelocity);
+          mainLimb.body?.ApplyLinearImpulse(attackImpulse, hitPos, maxVelocity: NetConfig.MaxPhysicsBodyVelocity);
         }
       }
       bool wasDead = _.IsDead;
@@ -739,6 +775,13 @@ namespace CleanPatches
 
       if (attacker != _)
       {
+        if (GameMain.GameSession is { } gameSession)
+        {
+          foreach (var mission in gameSession.Missions)
+          {
+            mission.CharacterAttacked(_, attacker, attackResult);
+          }
+        }
         bool wasDamageOverlayVisible = _.CharacterHealth.ShowDamageOverlay;
         if (ignoreDamageOverlay)
         {
@@ -757,6 +800,7 @@ namespace CleanPatches
       if (attackResult.Damage > 0)
       {
         _.LastDamage = attackResult;
+        _.LastDamageTime = Timing.TotalTime;
         if (attacker != null && attacker != _ && !attacker.Removed)
         {
           _.AddAttacker(attacker, attackResult.Damage);
@@ -782,7 +826,7 @@ namespace CleanPatches
     }
 
 
-    public static bool Character_CanInteractWith_Replace(Character __instance, ref bool __result, Character c, float maxDist = 200.0f, bool checkVisibility = true, bool skipDistanceCheck = false)
+    public static bool Character_CanInteractWith_Replace(Character __instance, ref bool __result, Character c, float maxDist = Character.MaxCharacterInteractionDistance, bool checkVisibility = true, bool skipDistanceCheck = false)
     {
       Character _ = __instance;
 
@@ -862,7 +906,7 @@ namespace CleanPatches
     }
 
 
-    public static void Character_UpdateAll_Replace(float deltaTime, Camera cam)
+    public static bool Character_UpdateAll_Replace(float deltaTime, Camera cam)
     {
       if (GameMain.NetworkMember == null || !GameMain.NetworkMember.IsClient) // single player or server
       {
@@ -925,28 +969,13 @@ namespace CleanPatches
         }
       }
 
-      Character.characterUpdateTick++;
-
-      if (Character.characterUpdateTick % Character.CharacterUpdateInterval == 0)
+      foreach (Character character in Character.CharacterList)
       {
-        for (int i = 0; i < Character.CharacterList.Count; i++)
-        {
-          if (GameMain.LuaCs.Game.UpdatePriorityCharacters.Contains(Character.CharacterList[i])) continue;
-
-          Character.CharacterList[i].Update(deltaTime * Character.CharacterUpdateInterval, cam);
-        }
-      }
-
-      foreach (Character character in GameMain.LuaCs.Game.UpdatePriorityCharacters)
-      {
-        if (character.Removed) { continue; }
         Debug.Assert(character is { Removed: false });
         character.Update(deltaTime, cam);
       }
 
-#if CLIENT
-      Character.UpdateSpeechBubbles(deltaTime);
-#endif
+      return false;
     }
 
 
@@ -972,6 +1001,11 @@ namespace CleanPatches
           _.InvisibleTimer = Math.Min(_.InvisibleTimer, 1.0f);
         }
         _.InvisibleTimer -= deltaTime;
+      }
+
+      if (_.ForceDisableTargetingTimer > 0.0f)
+      {
+        _.ForceDisableTargetingTimer -= deltaTime;
       }
 
       _.KnockbackCooldownTimer -= deltaTime;
@@ -1288,8 +1322,12 @@ namespace CleanPatches
         _.AnimController.TargetMovement = targetMovement;
         if (_.SelectedItem?.GetComponent<Controller>() is not { ControlCharacterPose: true })
         {
-          _.AnimController.IgnorePlatforms = _.AnimController.TargetMovement.Y < -0.1f;
+          _.AnimController.IgnorePlatforms = _.AnimController.TargetMovement.Y < -0.1f || _.IsClimbing;
         }
+      }
+      else
+      {
+        _.CalculateSpeedMultiplier();
       }
 
       if (_.AnimController is HumanoidAnimController humanAnimController)
@@ -1329,7 +1367,7 @@ namespace CleanPatches
       }
 
       // Try to detach from the controller if we are currently attached to something that is dangerous for our character
-      if (aiControlled && _.Stun <= 0f && !_.IsKnockedDownOrRagdolled && !_.LockHands && _.ShouldAvoidStayingAttachedToController())
+      if (aiControlled && _.Stun <= 0f && !_.IsKnockedDownOrRagdolled && !_.BothHandsDisabled && _.ShouldAvoidStayingAttachedToController())
       {
         _.SelectedItem = null;
       }
@@ -1360,14 +1398,14 @@ namespace CleanPatches
       }
 
 #if DEBUG && CLIENT
-            if (PlayerInput.KeyHit(Microsoft.Xna.Framework.Input.Keys.F))
-            {
-                _.AnimController.ReleaseStuckLimbs();
-                if (AIController != null && AIController is EnemyAIController enemyAI)
-                {
-                    enemyAI.LatchOntoAI?.DeattachFromBody(reset: true);
-                }
-            }
+      if (PlayerInput.KeyHit(Microsoft.Xna.Framework.Input.Keys.F))
+      {
+        _.AnimController.ReleaseStuckLimbs();
+        if (AIController != null && AIController is EnemyAIController enemyAI)
+        {
+          enemyAI.LatchOntoAI?.DeattachFromBody(reset: true);
+        }
+      }
 #endif
 
       if (GameMain.NetworkMember != null && GameMain.NetworkMember.IsClient && Character.Controlled != _ && _.IsKeyDown(InputType.Aim))
@@ -1390,8 +1428,7 @@ namespace CleanPatches
         {
           float dist = -1;
           Vector2 attackPos = _.SimPosition + ConvertUnits.ToSimUnits(_.cursorPosition - _.Position);
-          List<Body> ignoredBodies = _.AnimController.Limbs.Select(l => l.body.FarseerBody).ToList();
-          ignoredBodies.Add(_.AnimController.Collider.FarseerBody);
+          List<Body> ignoredBodies = _.AnimController.GetAllPhysicsBodies(includeSeveredLimbs: true).ToList();
 
           var body = Submarine.PickBody(
               _.SimPosition,

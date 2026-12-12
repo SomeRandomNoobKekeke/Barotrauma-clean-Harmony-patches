@@ -62,7 +62,7 @@ namespace CleanPatches
         if (statusEffect.ShouldWaitForInterval(_.character, deltaTime)) { continue; }
 
         statusEffect.sourceBody = _.body;
-        if (statusEffect.type == ActionType.OnDamaged)
+        if (statusEffect.Type == ActionType.OnDamaged)
         {
           if (!statusEffect.HasRequiredAfflictions(_.character.LastDamage)) { continue; }
           if (statusEffect.OnlyWhenDamagedByPlayer)
@@ -260,7 +260,7 @@ namespace CleanPatches
         if (bleedingDamage > 0)
         {
           float bloodDecalSize = MathHelper.Clamp(bleedingDamage / 5, 0.1f, 1.0f);
-          if (_.character.CurrentHull != null && !string.IsNullOrEmpty(_.character.BloodDecalName))
+          if (_.character.CurrentHull != null && !_.character.BloodDecalName.IsEmpty)
           {
             _.character.CurrentHull.AddDecal(_.character.BloodDecalName, _.WorldPosition, MathHelper.Clamp(bloodDecalSize, 0.5f, 1.0f), isNetworkEvent: false);
           }

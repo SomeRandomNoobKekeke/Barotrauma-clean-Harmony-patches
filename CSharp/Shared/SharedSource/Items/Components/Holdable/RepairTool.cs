@@ -48,6 +48,7 @@ namespace CleanPatches
 
       if (character != null)
       {
+        if (_.DisallowUsingByCharacters) { __result = false; return false; }
         if (_.item.RequireAimToUse && !character.IsKeyDown(InputType.Aim)) { __result = false; return false; }
       }
 
@@ -87,16 +88,30 @@ namespace CleanPatches
         __result = false; return false;
       }
 
+      _.isFiring = true;
+
       Vector2 rayStart;
       Vector2 rayStartWorld;
       Vector2 sourcePos = character?.AnimController == null ? _.item.SimPosition : character.AnimController.AimSourceSimPos;
-      Vector2 barrelPos = _.item.SimPosition + ConvertUnits.ToSimUnits(_.TransformedBarrelPos);
+
+      Vector2 turretFiringPosWorld = _.turret == null ? Vector2.Zero : _.turret.GetFiringPosition();
+
+      Vector2 barrelPos =
+          _.turret == null ?
+          _.item.SimPosition + ConvertUnits.ToSimUnits(_.TransformedBarrelPos) :
+          _.item.SimPosition + ConvertUnits.ToSimUnits(turretFiringPosWorld - _.item.WorldPosition);
       //make sure there's no obstacles between the base of the item (or the shoulder of the character) and the end of the barrel
       if (Submarine.PickBody(sourcePos, barrelPos, collisionCategory: Physics.CollisionWall | Physics.CollisionLevel | Physics.CollisionItemBlocking) == null)
       {
         //no obstacles -> we start the raycast at the end of the barrel
-        rayStart = ConvertUnits.ToSimUnits(_.item.Position + _.TransformedBarrelPos);
-        rayStartWorld = ConvertUnits.ToSimUnits(_.item.WorldPosition + _.TransformedBarrelPos);
+        rayStart =
+            _.turret == null ?
+            ConvertUnits.ToSimUnits(_.item.Position + _.TransformedBarrelPos) :
+            ConvertUnits.ToSimUnits(_.item.Position + turretFiringPosWorld - _.item.WorldPosition);
+        rayStartWorld =
+            _.turret == null ?
+            ConvertUnits.ToSimUnits(_.item.WorldPosition + _.TransformedBarrelPos) :
+            ConvertUnits.ToSimUnits(turretFiringPosWorld);
       }
       else
       {
@@ -124,21 +139,23 @@ namespace CleanPatches
 
       float spread = MathHelper.ToRadians(MathHelper.Lerp(_.UnskilledSpread, _.Spread, degreeOfSuccess));
 
-      float angle = MathHelper.ToRadians(_.BarrelRotation) + spread * Rand.Range(-0.5f, 0.5f);
+      float angle = MathHelper.ToRadians(_.BarrelRotation) + _.TurretRotation + spread * Rand.Range(-0.5f, 0.5f);
       float dir = 1;
       if (_.item.body != null)
       {
         angle += _.item.body.Rotation;
         dir = _.item.body.Dir;
       }
-      Vector2 rayEnd = rayStartWorld + ConvertUnits.ToSimUnits(new Vector2((float)Math.Cos(angle), (float)Math.Sin(angle)) * _.Range * dir);
+
+      Vector2 ray = ConvertUnits.ToSimUnits(new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * _.Range * dir);
+      Vector2 rayEnd = rayStartWorld + ray;
 
       _.ignoredBodies.Clear();
       if (character != null)
       {
         foreach (Limb limb in character.AnimController.Limbs)
         {
-          if (Rand.Range(0.0f, 0.5f) > degreeOfSuccess) continue;
+          if (Rand.Range(0.0f, 0.5f) > degreeOfSuccess) { continue; }
           _.ignoredBodies.Add(limb.body.FarseerBody);
         }
         _.ignoredBodies.Add(character.AnimController.Collider.FarseerBody);
@@ -151,8 +168,17 @@ namespace CleanPatches
       _.debugRayEndPos = ConvertUnits.ToDisplayUnits(rayEnd);
 
       Submarine parentSub = character?.Submarine ?? _.item.Submarine;
-      if (parentSub == null)
+      if (parentSub == null || _.item.CurrentHull == null)
       {
+        //item is outside -> need to do the ray cast in nearby subs' coordinate spaces too
+        //characters outside subs are in world space, so the casts in the subs' coordinate spaces can't see them:
+        //check how far the ray can go before hitting one, so the walls behind the character don't get hit
+        float maxFractionInSubs = 1.0f;
+        if (!_.RepairMultiple && !_.IgnoreCharacters &&
+            Submarine.PickBody(rayStartWorld, rayEnd, _.ignoredBodies, Physics.CollisionCharacter) != null)
+        {
+          maxFractionInSubs = Submarine.LastPickedFraction;
+        }
         foreach (Submarine sub in Submarine.Loaded)
         {
           Rectangle subBorders = sub.Borders;
@@ -161,7 +187,7 @@ namespace CleanPatches
           {
             continue;
           }
-          _.Repair(rayStartWorld - sub.SimPosition, rayEnd - sub.SimPosition, deltaTime, character, degreeOfSuccess, _.ignoredBodies);
+          _.Repair(rayStartWorld - sub.SimPosition, rayEnd - sub.SimPosition, deltaTime, character, degreeOfSuccess, _.ignoredBodies, maxFractionInSubs);
         }
         _.Repair(rayStartWorld, rayEnd, deltaTime, character, degreeOfSuccess, _.ignoredBodies);
       }
@@ -170,15 +196,15 @@ namespace CleanPatches
         _.Repair(rayStartWorld - parentSub.SimPosition, rayEnd - parentSub.SimPosition, deltaTime, character, degreeOfSuccess, _.ignoredBodies);
       }
 
-      // not compiled on server
 #if CLIENT
-      _.UseProjSpecific(deltaTime, rayStartWorld);
+      _.UseProjSpecific(deltaTime, rayStartWorld, rayStartWorld + ray * _.lastPickedFraction);
 #endif
+
 
       __result = true; return false;
     }
 
-    public static bool RepairTool_Repair_Replace(RepairTool __instance, Vector2 rayStart, Vector2 rayEnd, float deltaTime, Character user, float degreeOfSuccess, List<Body> ignoredBodies)
+    public static bool RepairTool_Repair_Replace(RepairTool __instance, Vector2 rayStart, Vector2 rayEnd, float deltaTime, Character user, float degreeOfSuccess, List<Body> ignoredBodies, float maxFraction = 1.0f)
     {
       RepairTool _ = __instance;
 
@@ -189,45 +215,57 @@ namespace CleanPatches
       }
 
       //if the item can cut off limbs, activate nearby bodies to allow the raycast to hit them
-      if (_.statusEffectLists != null)
+      if (CanSeverJoints(ActionType.OnUse) || CanSeverJoints(ActionType.OnSuccess))
       {
-        static bool CanSeverJoints(ActionType type, Dictionary<ActionType, List<StatusEffect>> effectList) =>
-            effectList.TryGetValue(type, out List<StatusEffect> effects) && effects.Any(e => e.SeverLimbsProbability > 0);
-
-        if (CanSeverJoints(ActionType.OnUse, _.statusEffectLists) || CanSeverJoints(ActionType.OnSuccess, _.statusEffectLists))
+        float rangeSqr = ConvertUnits.ToSimUnits(_.Range);
+        rangeSqr *= rangeSqr;
+        foreach (Character c in Character.CharacterList)
         {
-          float rangeSqr = ConvertUnits.ToSimUnits(_.Range);
-          rangeSqr *= rangeSqr;
-          foreach (Character c in Character.CharacterList)
+          if (!c.Enabled || !c.AnimController.BodyInRest) { continue; }
+          //do a broad check first
+          if (Math.Abs(c.WorldPosition.X - _.item.WorldPosition.X) > 1000.0f) { continue; }
+          if (Math.Abs(c.WorldPosition.Y - _.item.WorldPosition.Y) > 1000.0f) { continue; }
+          foreach (Limb limb in c.AnimController.Limbs)
           {
-            if (!c.Enabled || !c.AnimController.BodyInRest) { continue; }
-            //do a broad check first
-            if (Math.Abs(c.WorldPosition.X - _.item.WorldPosition.X) > 1000.0f) { continue; }
-            if (Math.Abs(c.WorldPosition.Y - _.item.WorldPosition.Y) > 1000.0f) { continue; }
-            foreach (Limb limb in c.AnimController.Limbs)
+            if (Vector2.DistanceSquared(limb.SimPosition, _.item.SimPosition) < rangeSqr && Vector2.Dot(rayEnd - rayStart, limb.SimPosition - rayStart) > 0)
             {
-              if (Vector2.DistanceSquared(limb.SimPosition, _.item.SimPosition) < rangeSqr && Vector2.Dot(rayEnd - rayStart, limb.SimPosition - rayStart) > 0)
-              {
-                c.AnimController.BodyInRest = false;
-                break;
-              }
+              c.AnimController.BodyInRest = false;
+              break;
             }
           }
         }
       }
 
-      float lastPickedFraction = 0.0f;
+      bool CanSeverJoints(ActionType type)
+      {
+        foreach (StatusEffect statusEffect in _.GetStatusEffectsOfType(type))
+        {
+          if (statusEffect.SeverLimbsProbability > 0) { return true; }
+        }
+        if (_.turret?.GetActiveTurretAmmo() is TurretAmmo turretAmmo)
+        {
+          foreach (StatusEffect statusEffect in turretAmmo.GetHitStatusEffects(type))
+          {
+            if (statusEffect.SeverLimbsProbability > 0) { return true; }
+          }
+        }
+        return false;
+      }
+
+      _.lastPickedFraction = 0.0f;
       if (_.RepairMultiple)
       {
         var bodies = Submarine.PickBodies(rayStart, rayEnd, ignoredBodies, collisionCategories,
             ignoreSensors: false,
             customPredicate: (Fixture f) =>
             {
-              if (f.IsSensor)
+              if (TriggerComponent.IsTriggerComponentSensor(f)) { return false; }
+              if (f.IsSensor || f.CollisionCategories == Physics.CollisionRepairableWall)
               {
                 if (_.RepairThroughHoles && f.Body?.UserData is Structure) { return false; }
                 if (f.Body?.UserData is PhysicsBody) { return false; }
               }
+              if (_.item.StaticFixtures.Contains(f)) { return false; }
               if (f.Body?.UserData is Item it && it.GetComponent<Planter>() != null) { return false; }
               if (f.Body?.UserData as string == "ruinroom") { return false; }
               if (f.Body?.UserData is VineTile && !(_.FireDamage > 0)) { return false; }
@@ -238,12 +276,13 @@ namespace CleanPatches
         RepairTool.hitBodies.Clear();
         RepairTool.hitBodies.AddRange(bodies.Distinct());
 
-        lastPickedFraction = Submarine.LastPickedFraction;
+        _.lastPickedFraction = Submarine.LastPickedFraction;
         Type lastHitType = null;
         _.hitCharacters.Clear();
         foreach (Body body in RepairTool.hitBodies)
         {
-          Type bodyType = body.UserData?.GetType();
+          //trigger hitboxes should block the ray the same way as the item itself would
+          Type bodyType = body.UserData is TriggerComponent ? typeof(Item) : body.UserData?.GetType();
           if (!_.RepairThroughWalls && bodyType != null && bodyType != lastHitType)
           {
             //stop the ray if it already hit a door/wall and is now about to hit some other type of entity
@@ -270,14 +309,14 @@ namespace CleanPatches
           //if repairing through walls is not allowed and the next wall is more than 100 pixels away from the previous one, stop here
           //(= repairing multiple overlapping walls is allowed as long as the edges of the walls are less than MaxOverlappingWallDist pixels apart)
           float thisBodyFraction = Submarine.LastPickedBodyDist(body);
-          if (!_.RepairThroughWalls && lastHitType == typeof(Structure) && _.Range * (thisBodyFraction - lastPickedFraction) > _.MaxOverlappingWallDist)
+          if (!_.RepairThroughWalls && lastHitType == typeof(Structure) && _.Range * (thisBodyFraction - _.lastPickedFraction) > _.MaxOverlappingWallDist)
           {
             break;
           }
           _.pickedPosition = rayStart + (rayEnd - rayStart) * thisBodyFraction;
           if (_.FixBody(user, _.pickedPosition, deltaTime, degreeOfSuccess, body))
           {
-            lastPickedFraction = thisBodyFraction;
+            _.lastPickedFraction = thisBodyFraction;
             if (bodyType != null) { lastHitType = bodyType; }
           }
         }
@@ -289,15 +328,18 @@ namespace CleanPatches
             ignoreSensors: false,
             customPredicate: (Fixture f) =>
             {
-              if (f.IsSensor)
+              if (f.Body?.UserData is Gap) { return false; }
+              if (TriggerComponent.IsTriggerComponentSensor(f)) { return false; }
+              if (f.IsSensor || f.CollisionCategories == Physics.CollisionRepairableWall)
               {
                 if (_.RepairThroughHoles && f.Body?.UserData is Structure) { return false; }
                 if (f.Body?.UserData is PhysicsBody) { return false; }
               }
               if (f.Body?.UserData as string == "ruinroom") { return false; }
               if (f.Body?.UserData is VineTile && !(_.FireDamage > 0)) { return false; }
+              if (_.item.StaticFixtures.Contains(f)) { return false; }
 
-              if (f.Body?.UserData is Item targetItem)
+              if ((f.Body?.UserData as Item ?? TriggerComponent.GetTriggerComponentItem(f)) is Item targetItem)
               {
                 if (!_.HitItems) { return false; }
                 if (_.HitBrokenDoors)
@@ -313,15 +355,18 @@ namespace CleanPatches
             },
             allowInsideFixture: true);
         _.pickedPosition = Submarine.LastPickedPosition;
-        _.FixBody(user, _.pickedPosition, deltaTime, degreeOfSuccess, pickedBody);
-        lastPickedFraction = Submarine.LastPickedFraction;
+        if (Submarine.LastPickedFraction <= maxFraction)
+        {
+          _.FixBody(user, _.pickedPosition, deltaTime, degreeOfSuccess, pickedBody);
+        }
+        _.lastPickedFraction = Submarine.LastPickedFraction;
       }
 
       if (_.ExtinguishAmount > 0.0f && _.item.CurrentHull != null)
       {
         _.fireSourcesInRange.Clear();
         //step along the ray in 10% intervals, collecting all fire sources in the range
-        for (float x = 0.0f; x <= lastPickedFraction; x += 0.1f)
+        for (float x = 0.0f; x <= _.lastPickedFraction; x += 0.1f)
         {
           Vector2 displayPos = ConvertUnits.ToDisplayUnits(rayStart + (rayEnd - rayStart) * x);
           if (_.item.CurrentHull.Submarine != null) { displayPos += _.item.CurrentHull.Submarine.Position; }
@@ -356,48 +401,22 @@ namespace CleanPatches
         }
       }
 
-      if (_.WaterAmount > 0.0f && _.item.Submarine != null)
+      if (_.WaterAmount > 0.0f
+          && (_.UsableIn != RepairTool.UseEnvironment.Air || !_.item.InWater)) // if the watering tool itself is in water, respect the UsableIn definition
       {
-        Vector2 pos = ConvertUnits.ToDisplayUnits(rayStart + _.item.Submarine.SimPosition);
+        _.ApplySprayToPlanters(rayStart, collisionCategories, watering: true, fertilizing: false, deltaTime, user);
+      }
 
-        // Could probably be done much efficiently here
-        foreach (Item it in Item.ItemList)
-        {
-          if (it.Submarine == _.item.Submarine && it.GetComponent<Planter>() is { } planter)
-          {
-            if (it.GetComponent<Holdable>() is { } holdable && holdable.Attachable && !holdable.Attached) { continue; }
-
-            Rectangle collisionRect = it.WorldRect;
-            collisionRect.Y -= collisionRect.Height;
-            if (collisionRect.Left < pos.X && collisionRect.Right > pos.X && collisionRect.Bottom < pos.Y)
-            {
-              Body collision = Submarine.PickBody(rayStart, it.SimPosition, ignoredBodies, collisionCategories);
-              if (collision == null)
-              {
-                for (var i = 0; i < planter.GrowableSeeds.Length; i++)
-                {
-                  Growable seed = planter.GrowableSeeds[i];
-                  if (seed == null || seed.Decayed) { continue; }
-
-                  seed.Health += _.WaterAmount * deltaTime;
-
-#if CLIENT
-                  float barOffset = 10f * GUI.Scale;
-                  Vector2 offset = planter.PlantSlots.ContainsKey(i) ? planter.PlantSlots[i].Offset : Vector2.Zero;
-                  user?.UpdateHUDProgressBar(planter, planter.Item.DrawPosition + new Vector2(barOffset, 0) + offset, seed.Health / seed.MaxWater, GUIStyle.Blue, GUIStyle.Blue, "progressbar.watering");
-#endif
-                }
-              }
-            }
-          }
-        }
+      if (_.FertilizerAmount > 0.0f)
+      {
+        _.ApplySprayToPlanters(rayStart, collisionCategories, watering: false, fertilizing: true, deltaTime, user);
       }
 
       if (GameMain.NetworkMember == null || GameMain.NetworkMember.IsServer)
       {
         if (Rand.Range(0.0f, 1.0f) < _.FireProbability * deltaTime && _.item.CurrentHull != null)
         {
-          Vector2 displayPos = ConvertUnits.ToDisplayUnits(rayStart + (rayEnd - rayStart) * lastPickedFraction * 0.9f);
+          Vector2 displayPos = ConvertUnits.ToDisplayUnits(rayStart + (rayEnd - rayStart) * _.lastPickedFraction * 0.9f);
           if (_.item.CurrentHull.Submarine != null) { displayPos += _.item.CurrentHull.Submarine.Position; }
           new FireSource(displayPos, sourceCharacter: user);
         }
@@ -412,6 +431,9 @@ namespace CleanPatches
 
       if (targetBody?.UserData == null) { __result = false; return false; }
 
+      float prevItemCondition = 0.0f;
+      float prevDoorStuck = 0.0f;
+
       if (targetBody.UserData is Structure targetStructure)
       {
         if (targetStructure.IsPlatform) { __result = false; return false; }
@@ -423,22 +445,25 @@ namespace CleanPatches
 
         _.ApplyStatusEffectsOnTarget(user, deltaTime, ActionType.OnUse, structure: targetStructure);
         _.ApplyStatusEffectsOnTarget(user, deltaTime, ActionType.OnSuccess, structure: targetStructure);
-
-        //not compiled on server  
 #if CLIENT
-        _.FixStructureProjSpecific(user, deltaTime, targetStructure, sectionIndex);
+      _.FixStructureProjSpecific(user, deltaTime, targetStructure, sectionIndex);
 #endif
 
-        float structureFixAmount = _.StructureFixAmount;
-        if (structureFixAmount >= 0f)
+
+
+        float structureFixAmount = _.StructureFixAmount * (_.turret?.GetActiveTurretAmmo()?.StructureFixAmountMultiplier ?? 1.0f);
+        if (user != null)
         {
-          structureFixAmount *= 1 + user.GetStatValue(StatTypes.RepairToolStructureRepairMultiplier);
-          structureFixAmount *= 1 + _.item.GetQualityModifier(Quality.StatType.RepairToolStructureRepairMultiplier);
-        }
-        else
-        {
-          structureFixAmount *= 1 + user.GetStatValue(StatTypes.RepairToolStructureDamageMultiplier);
-          structureFixAmount *= 1 + _.item.GetQualityModifier(Quality.StatType.RepairToolStructureDamageMultiplier);
+          if (structureFixAmount >= 0f)
+          {
+            structureFixAmount *= 1 + user.GetStatValue(StatTypes.RepairToolStructureRepairMultiplier);
+            structureFixAmount *= 1 + _.item.GetQualityModifier(Quality.StatType.RepairToolStructureRepairMultiplier);
+          }
+          else
+          {
+            structureFixAmount *= 1 + user.GetStatValue(StatTypes.RepairToolStructureDamageMultiplier);
+            structureFixAmount *= 1 + _.item.GetQualityModifier(Quality.StatType.RepairToolStructureDamageMultiplier);
+          }
         }
 
         var didLeak = targetStructure.SectionIsLeakingFromOutside(sectionIndex);
@@ -504,12 +529,9 @@ namespace CleanPatches
 
         _.ApplyStatusEffectsOnTarget(user, deltaTime, ActionType.OnUse, character: targetCharacter, limb: closestLimb);
         _.ApplyStatusEffectsOnTarget(user, deltaTime, ActionType.OnSuccess, character: targetCharacter, limb: closestLimb);
-
-        //not compiled on server  
 #if CLIENT
         _.FixCharacterProjSpecific(user, deltaTime, targetCharacter);
 #endif
-
         __result = true; return false;
       }
       else if (targetBody.UserData is Limb targetLimb)
@@ -526,72 +548,100 @@ namespace CleanPatches
         targetLimb.character.LastDamageSource = _.item;
         _.ApplyStatusEffectsOnTarget(user, deltaTime, ActionType.OnUse, character: targetLimb.character, limb: targetLimb);
         _.ApplyStatusEffectsOnTarget(user, deltaTime, ActionType.OnSuccess, character: targetLimb.character, limb: targetLimb);
-
-        //not compiled on server  
 #if CLIENT
         _.FixCharacterProjSpecific(user, deltaTime, targetLimb.character);
 #endif
         __result = true; return false;
       }
-      else if (targetBody.UserData is Barotrauma.Item or Holdable)
+      else if (targetBody.UserData is Barotrauma.Item or Holdable or TriggerComponent)
       {
-        Item targetItem = targetBody.UserData is Holdable holdable ? holdable.Item : (Item)targetBody.UserData;
+        //sensor triggers are filtered out when picking the bodies, so any trigger here is a hitbox of the item
+        Item targetItem = targetBody.UserData switch
+        {
+          Holdable holdable => holdable.Item,
+          TriggerComponent trigger => trigger.Item,
+          _ => (Item)targetBody.UserData
+        };
         if (!_.HitItems || !targetItem.IsInteractable(user)) { __result = false; return false; }
+
+        prevDoorStuck = targetItem.GetComponent<Door>()?.Stuck ?? 0.0f;
+        prevItemCondition = targetItem.Condition;
 
         var levelResource = targetItem.GetComponent<LevelResource>();
         if (levelResource != null && levelResource.Attached &&
             levelResource.RequiredItems.Any() &&
-            levelResource.HasRequiredItems(user, addMessage: false))
+            (SelfMatchesRequiredItems(levelResource) || levelResource.HasRequiredItems(user, addMessage: false)))
         {
+          //user can be null if the tool isn't operated by a character (e.g. turret-mounted cutters)
           float addedDetachTime = deltaTime *
               _.DeattachSpeed *
-              (1f + user.GetStatValue(StatTypes.RepairToolDeattachTimeMultiplier)) *
+              (1f + (user?.GetStatValue(StatTypes.RepairToolDeattachTimeMultiplier) ?? 0f)) *
               (1f + _.item.GetQualityModifier(Quality.StatType.RepairToolDeattachTimeMultiplier));
           levelResource.DeattachTimer += addedDetachTime;
 #if CLIENT
-          if (targetItem.Prefab.ShowHealthBar && Character.Controlled != null &&
-              (user == Character.Controlled || Character.Controlled.CanSeeTarget(_.item)))
-          {
-              Character.Controlled.UpdateHUDProgressBar(
-                  _,
-                  targetItem.WorldPosition,
-                  levelResource.DeattachTimer / levelResource.DeattachDuration,
-                  GUIStyle.Red, GUIStyle.Green, "progressbar.deattaching");
-          }
-
-          //  not compiled on server
+                    if (targetItem.Prefab.ShowHealthBar && Character.Controlled != null &&
+                        (user == Character.Controlled || Character.Controlled.CanSeeTarget(_.item)))
+                    {
+                        Character.Controlled.UpdateHUDProgressBar(
+                            _,
+                            targetItem.WorldPosition,
+                            levelResource.DeattachTimer / levelResource.DeattachDuration,
+                            GUIStyle.Red, GUIStyle.Green, "progressbar.deattaching");
+                    }
+#endif
+#if CLIENT
           _.FixItemProjSpecific(user, deltaTime, targetItem, showProgressBar: false);
 #endif
+
           __result = true; return false;
         }
 
-        if (!targetItem.Prefab.DamagedByRepairTools) { __result = false; return false; }
-
-        if (_.HitBrokenDoors)
+        //does this item itself match the requirements of the levelresource
+        bool SelfMatchesRequiredItems(LevelResource levelResource)
         {
-          if (targetItem.GetComponent<Door>() == null && targetItem.Condition <= 0) { __result = false; return false; }
-        }
-        else
-        {
-          if (targetItem.Condition <= 0) { __result = false; return false; }
+          if (!levelResource.RequiredItems.TryGetValue(RelatedItem.RelationType.Equipped, out List<RelatedItem> requiredItems)) { return false; }
+          return requiredItems.Any(ri => ri.MatchesItem(_.item));
         }
 
-        targetItem.IsHighlighted = true;
-
-        _.ApplyStatusEffectsOnTarget(user, deltaTime, ActionType.OnUse, targetItem);
-        _.ApplyStatusEffectsOnTarget(user, deltaTime, ActionType.OnSuccess, targetItem);
-
-        if (targetItem.body != null && !MathUtils.NearlyEqual(_.TargetForce, 0.0f))
+        if (targetItem.Prefab.DamagedByRepairTools)
         {
-          Vector2 dir = targetItem.WorldPosition - _.item.WorldPosition;
-          dir = dir.LengthSquared() < 0.0001f ? Vector2.UnitY : Vector2.Normalize(dir);
-          targetItem.body.ApplyForce(dir * _.TargetForce, maxVelocity: 10.0f);
-        }
-        //not compiled on server
+          if (_.HitBrokenDoors)
+          {
+            if (targetItem.GetComponent<Door>() == null && targetItem.Condition <= 0) { __result = false; return false; }
+          }
+          else
+          {
+            if (targetItem.Condition <= 0) { __result = false; return false; }
+          }
+
+          targetItem.IsHighlighted = true;
+
+          _.ApplyStatusEffectsOnTarget(user, deltaTime, ActionType.OnUse, targetItem);
+          _.ApplyStatusEffectsOnTarget(user, deltaTime, ActionType.OnSuccess, targetItem);
+
+          if (targetItem.body != null && !MathUtils.NearlyEqual(_.TargetForce, 0.0f))
+          {
+            Vector2 dir = targetItem.WorldPosition - _.item.WorldPosition;
+            dir = dir.LengthSquared() < 0.0001f ? Vector2.UnitY : Vector2.Normalize(dir);
+            targetItem.body.ApplyForce(dir * _.TargetForce, maxVelocity: 10.0f);
+          }
+
 #if CLIENT
-        _.FixItemProjSpecific(user, deltaTime, targetItem, showProgressBar: true);
+          _.FixItemProjSpecific(user, deltaTime, targetItem, showProgressBar: false);
+          _.FixItemProjSpecific(user, deltaTime, targetItem, showProgressBar: true);
 #endif
-        __result = true; return false;
+        }
+
+        float currentDoorStuck = targetItem.GetComponent<Door>()?.Stuck ?? 0.0f;
+
+        targetItem.Components
+            .OfType<IRepairToolDamageable>()
+            .ForEach(c => c.OnDamageRepairTool(_, user, hitPosition,
+            //react to welding doors as if it was damage, since it's also a harmful action
+            damage: (prevItemCondition - targetItem.Condition) + (currentDoorStuck - prevDoorStuck),
+            deltaTime, degreeOfSuccess, targetBody));
+
+        __result = targetItem.Prefab.DamagedByRepairTools; return false;
       }
       else if (targetBody.UserData is BallastFloraBranch branch)
       {
@@ -600,6 +650,7 @@ namespace CleanPatches
           ballastFlora.DamageBranch(branch, _.FireDamage * deltaTime, BallastFloraBehavior.AttackType.Fire, user);
         }
       }
+
       __result = false; return false;
     }
 

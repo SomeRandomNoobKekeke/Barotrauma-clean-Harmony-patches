@@ -268,6 +268,7 @@ namespace CleanPatches
           break;
         case AIState.Protect:
         case AIState.Follow:
+        case AIState.GoTo:
         case AIState.FleeTo:
         case AIState.HideTo:
         case AIState.Hiding:
@@ -331,7 +332,7 @@ namespace CleanPatches
           }
           if (dist > reactDist + _.movementMargin)
           {
-            _.movementMargin = _.State is AIState.FleeTo or AIState.HideTo or AIState.Hiding ? 0 : reactDist;
+            _.movementMargin = _.State is AIState.FleeTo or AIState.HideTo or AIState.Hiding or AIState.GoTo ? 0 : reactDist;
             if (_.State == AIState.Hiding)
             {
               // Too far to hide.
@@ -348,7 +349,12 @@ namespace CleanPatches
               _.State = AIState.Hiding;
             }
             _.movementMargin = MathHelper.Clamp(_.movementMargin -= deltaTime, 0, reactDist);
-            if (_.State is AIState.FleeTo or AIState.Hiding)
+            if (_.State == AIState.GoTo && dist < reactDist)
+            {
+              _.SteeringManager.Reset();
+              _.Character.AnimController.TargetMovement = Vector2.Zero;
+            }
+            else if (_.State is AIState.FleeTo or AIState.Hiding)
             {
               _.SteeringManager.Reset();
               _.Character.AnimController.TargetMovement = Vector2.Zero;

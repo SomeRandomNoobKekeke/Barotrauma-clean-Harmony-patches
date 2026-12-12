@@ -49,6 +49,7 @@ namespace CleanPatches
     {
       Turret _ = __instance;
 
+      _.User = character;
       if (character.AIController.SelectedAiTarget?.Entity is Character previousTarget && previousTarget.IsDead)
       {
         if (previousTarget.LastAttacker == null || previousTarget.LastAttacker == character)
@@ -60,8 +61,12 @@ namespace CleanPatches
         character.AIController.SelectTarget(null);
       }
 
-      bool canShoot = _.HasPowerToShoot();
-      if (!canShoot)
+      bool keepAimingRegardlessOfPowerOrAmmo =
+          _.AIKeepAimingWhenProjectilesActive &&
+          _.ActiveProjectiles.Any(p => p is { IsActive: true, DeactivationTime: > 0, DeactivationTimer: > 0 });
+
+      bool canShoot = !_.AIMaxActiveProjectilesReached && _.HasPowerToShoot();
+      if (!canShoot && !keepAimingRegardlessOfPowerOrAmmo)
       {
         float lowestCharge = 0.0f;
         PowerContainer batteryToLoad = null;
@@ -74,7 +79,7 @@ namespace CleanPatches
             batteryToLoad = battery;
             lowestCharge = battery.Charge;
           }
-          if (battery.Item.ConditionPercentage <= 0 && AIObjectiveRepairItems.IsValidTarget(battery.Item, character))
+          if (battery.Item.ConditionPercentage <= 0 && AIObjectiveRepairItems.IsValidTarget(battery.Item, character, allowInAnySub: true))
           {
             if (battery.Item.Repairables.Average(r => r.DegreeOfSuccess(character)) > 0.4f)
             {
@@ -105,50 +110,71 @@ namespace CleanPatches
 
       int usableProjectileCount = 0;
       int maxProjectileCount = 0;
+      if (_.item.HasTag(Tags.TurretAmmoSource) && _.item.IsInteractable(character))
+      {
+        CheckContainerForAmmo(_.item);
+      }
       foreach (MapEntity e in _.item.linkedTo)
       {
         if (!_.item.IsInteractable(character)) { continue; }
         if (!((MapEntity)_.item).Prefab.IsLinkAllowed(e.Prefab)) { continue; }
         if (e is Item projectileContainer)
         {
-          var container = projectileContainer.GetComponent<ItemContainer>();
-          if (container != null)
-          {
-            maxProjectileCount += container.Capacity;
-            var projectiles = projectileContainer.ContainedItems.Where(it => it.Condition > 0.0f);
-            var firstProjectile = projectiles.FirstOrDefault();
+          CheckContainerForAmmo(projectileContainer);
+        }
+      }
 
-            if (firstProjectile?.Prefab != _.previousAmmo?.Prefab)
-            {
-              //assume the projectiles are infinitely fast (no aiming ahead of the target) if we can't find projectiles to calculate the speed based on,
-              //and if the projectile type isn't the same as before
-              _.projectileSpeed = float.PositiveInfinity;
-            }
-            _.previousAmmo = firstProjectile;
-            if (projectiles.Any())
-            {
-              var projectile =
-                  firstProjectile.GetComponent<Projectile>() ??
-                  firstProjectile.ContainedItems.FirstOrDefault()?.GetComponent<Projectile>();
-              _.TryDetermineProjectileSpeed(projectile);
-              usableProjectileCount += projectiles.Count();
-            }
+      void CheckContainerForAmmo(Item projectileContainer)
+      {
+        var container = projectileContainer.GetComponent<ItemContainer>();
+        if (container != null)
+        {
+          maxProjectileCount += container.Capacity;
+          var projectiles = projectileContainer.ContainedItems.Where(it => it.Condition > 0.0f);
+          var firstProjectile = projectiles.FirstOrDefault();
+
+          if (firstProjectile?.Prefab != _.previousAmmo?.Prefab)
+          {
+            //assume the projectiles are infinitely fast (no aiming ahead of the target) if we can't find projectiles to calculate the speed based on,
+            //and if the projectile type isn't the same as before
+            _.projectileSpeed = float.PositiveInfinity;
+          }
+          _.previousAmmo = firstProjectile;
+          if (projectiles.Any())
+          {
+            var projectile =
+                firstProjectile.GetComponent<Projectile>() ??
+                firstProjectile.ContainedItems.FirstOrDefault()?.GetComponent<Projectile>();
+            _.TryDetermineProjectileSpeed(projectile);
+            usableProjectileCount += projectiles.Count();
           }
         }
       }
 
-      if (usableProjectileCount == 0)
+      if (usableProjectileCount == 0 && !keepAimingRegardlessOfPowerOrAmmo)
       {
         ItemContainer container = null;
         Item containerItem = null;
-        foreach (MapEntity e in _.item.linkedTo)
+        //check if the turret itself acts as a loader
+        if (_.item.HasTag(Tags.TurretAmmoSource) && _.item.IsInteractable(character))
         {
-          containerItem = e as Item;
-          if (containerItem == null) { continue; }
-          if (!containerItem.IsInteractable(character)) { continue; }
-          if (character.AIController is HumanAIController aiController && aiController.IgnoredItems.Contains(containerItem)) { continue; }
-          container = containerItem.GetComponent<ItemContainer>();
-          if (container != null) { break; }
+          if (character.AIController is HumanAIController aiController && !aiController.IgnoredItems.Contains(_.item))
+          {
+            container = _.item.GetComponent<ItemContainer>();
+            if (container != null) { containerItem = _.item; }
+          }
+        }
+        if (container == null)
+        {
+          foreach (MapEntity e in _.item.linkedTo)
+          {
+            containerItem = e as Item;
+            if (containerItem == null) { continue; }
+            if (!containerItem.IsInteractable(character)) { continue; }
+            if (character.AIController is HumanAIController aiController && aiController.IgnoredItems.Contains(containerItem)) { continue; }
+            container = containerItem.GetComponent<ItemContainer>();
+            if (container != null) { break; }
+          }
         }
         if (container == null || !container.ContainableItemIdentifiers.Any())
         {
@@ -162,7 +188,8 @@ namespace CleanPatches
         }
         if (objective.SubObjectives.None())
         {
-          var loadItemsObjective = _.AIContainItems<Turret>(container, character, objective, usableProjectileCount + 1, equip: true, removeEmpty: true, dropItemOnDeselected: true);
+          var loadItemsObjective = Turret.AIContainItems<Turret>(container, character, objective, usableProjectileCount + 1, equip: true, removeEmpty: true, dropItemOnDeselected: true,
+              spawnItemIfNotFound: objective.SpawnAmmoIfNotFound);
           loadItemsObjective.ignoredContainerIdentifiers = ((MapEntity)containerItem).Prefab.Identifier.ToEnumerable().ToImmutableHashSet();
           if (character.IsOnPlayerTeam)
           {
@@ -192,6 +219,9 @@ namespace CleanPatches
                   identifier: "outofammo".ToIdentifier(),
                   minDurationBetweenSimilar: 30.0f);
             }
+            //after the load item objective has completed (= after the bot has found ammo, either existing or magically spawned),
+            //don't allow spawning more until 60 seconds has passed
+            objective.DisableAmmoSpawnsUntil = Timing.TotalTimeUnpaused + 60.0;
           }
         }
         if (objective.SubObjectives.Any())
@@ -231,20 +261,27 @@ namespace CleanPatches
           _.aiFindTargetTimer = Turret.CrewAIFindTargetMinInverval;
         }
       }
+
       if (_.aiFindTargetTimer <= 0.0f)
       {
         foreach (Character enemy in Character.CharacterList)
         {
+          if (enemy == character) { continue; }
           if (!Turret.IsValidTarget(enemy)) { continue; }
           float priority = _.isSlowTurret ? enemy.Params.AISlowTurretPriority : enemy.Params.AITurretPriority;
           if (priority <= 0) { continue; }
+          //unconscious enemies are a lower prio (better to stop the ones actively attacking the sub first!)
+          if (enemy.IsUnconscious) { priority *= 0.5f; }
           if (character.Submarine != null)
           {
             if (enemy.Submarine == character.Submarine) { continue; }
             if (enemy.Submarine != null)
             {
-              if (enemy.Submarine.TeamID == character.Submarine.TeamID) { continue; }
-              if (enemy.Submarine.Info.IsOutpost) { continue; }
+              if (enemy.Submarine.Info.IsOutpost && !_.ShouldAttackOutpost(enemy.Submarine)) { continue; }
+              if (!_.IsAllowedToShootAtSub(enemy.Submarine, enemy))
+              {
+                continue;
+              }
             }
           }
           // Don't aim monsters that are inside any submarine.
@@ -310,11 +347,27 @@ namespace CleanPatches
             canSeeTarget = targetCharacter.CanSeeTarget(_.Item);
             _.lastCanSeeTargetCheck = (targetCharacter, canSeeTarget, Timing.TotalTime);
           }
+          else
+          {
+            //use the cached result between checks, otherwise we'd default to "can see" and aim precisely at the target
+            canSeeTarget = _.lastCanSeeTargetCheck.CanSee;
+          }
         }
+
         //if the enemy is inside another sub, aim at the room they're in to make it less obvious that the enemy "knows" exactly where the target is
         if (enemyInAnotherSub && !canSeeTarget)
         {
-          targetPos = targetCharacter.CurrentHull.WorldPosition;
+          //different speeds for sampling the x and y axis so we don't just go from the top-left corner of the noise map to the bottom-right but sample all over it
+          //we also swap these when sampling the y position so both the x and y don't end up with the same noise value
+          float samplingSpeed1 = 0.01f, samplingSpeed2 = 0.005f;
+          Vector2 aimNoise =
+              new Vector2(
+                  PerlinNoise.GetPerlin((float)Timing.TotalTimeUnpaused * samplingSpeed1, (float)Timing.TotalTimeUnpaused * samplingSpeed2),
+                  PerlinNoise.GetPerlin((float)Timing.TotalTimeUnpaused * samplingSpeed2, (float)Timing.TotalTimeUnpaused * samplingSpeed1));
+          //convert from 0 - 1 range to -0.5 - 0.5
+          aimNoise -= new Vector2(0.5f);
+
+          targetPos = targetCharacter.CurrentHull.WorldPosition + targetCharacter.CurrentHull.Size * aimNoise;
           if (closestDistance > maxDistance * maxDistance)
           {
             ResetTarget();
@@ -388,7 +441,7 @@ namespace CleanPatches
               if (!_.IsWithinAimingRadius(closestPoint))
               {
                 // The closest point can't be targeted -> get a point directly in front of the turret
-                Vector2 barrelDir = new Vector2((float)Math.Cos(_.Rotation), -(float)Math.Sin(_.Rotation));
+                Vector2 barrelDir = new Vector2((float)Math.Cos(_.BarrelRotation), -(float)Math.Sin(_.BarrelRotation));
                 if (MathUtils.GetLineSegmentIntersection(p1, p2, _.item.WorldPosition, _.item.WorldPosition + barrelDir * shootDistance, out Vector2 intersection))
                 {
                   closestPoint = intersection;
@@ -458,7 +511,7 @@ namespace CleanPatches
                   minDurationBetweenSimilar: 5.0f);
             }
           }
-          else if (!CreatureMetrics.Encountered.Contains(closestEnemy.SpeciesName))
+          else if (!closestEnemy.IsHuman && !CreatureMetrics.Encountered.Contains(closestEnemy.SpeciesName))
           {
             character.Speak(TextManager.Get("DialogUnidentifiedTargetSpotted").Value,
                 identifier: "unidentifiedtargetspotted".ToIdentifier(),
@@ -474,6 +527,16 @@ namespace CleanPatches
             identifier: "icespirespotted".ToIdentifier(),
             minDurationBetweenSimilar: 60.0f);
       }
+      if (character.IsBot &&
+          _.AIMinAimDistance >= 0 &&
+          Vector2.DistanceSquared(targetPos.Value, _.item.WorldPosition) < _.AIMinAimDistance * _.AIMinAimDistance)
+      {
+        character.Speak(TextManager.Get("DialogTargetTooClose").Value,
+            identifier: "targettooclose".ToIdentifier(),
+            minDurationBetweenSimilar: 30.0f);
+        targetPos = _.item.WorldPosition + Vector2.Normalize(targetPos.Value - _.item.WorldPosition) * _.AIMinAimDistance;
+        canShoot = false;
+      }
 
       character.CursorPosition = targetPos.Value;
       if (character.Submarine != null)
@@ -483,9 +546,12 @@ namespace CleanPatches
 
       if (_.IsPointingTowards(targetPos.Value))
       {
-        Vector2 barrelDir = _.GetBarrelDir();
-        Vector2 aimStartPos = _.item.WorldPosition;
-        Vector2 aimEndPos = _.item.WorldPosition + barrelDir * shootDistance;
+        //Use the barrel direction rather than the firing direction here.
+        //If the turret has a fixed firing direction and an aimable barrel, we can assume it's something like a launcher for guided torpedoes,
+        //and that the barrel direction is the one that matters for aiming purposes
+        Vector2 barrelDir = _.GetBarrelDirection();
+        Vector2 aimStartPos = _.GetFiringPosition();
+        Vector2 aimEndPos = aimStartPos + barrelDir * shootDistance;
         bool allowShootingIfNothingInWay = false;
         if (_.currentTarget != null)
         {
@@ -503,23 +569,26 @@ namespace CleanPatches
               Math.Abs(Vector2.Dot(Vector2.Normalize(aimEndPos - aimStartPos), Vector2.Normalize(targetEndPos - targetStartPos))) < 0.5f;
         }
 
-        Vector2 start = ConvertUnits.ToSimUnits(aimStartPos);
-        Vector2 end = ConvertUnits.ToSimUnits(aimEndPos);
-        // Check that there's not other entities that shouldn't be targeted (like a friendly sub) between us and the target.
-        Body worldTarget = _.CheckLineOfSight(start, end);
-        if (closestEnemy != null && closestEnemy.Submarine != null)
+        if (canShoot)
         {
-          start -= closestEnemy.Submarine.SimPosition;
-          end -= closestEnemy.Submarine.SimPosition;
-          Body transformedTarget = _.CheckLineOfSight(start, end);
-          canShoot =
-              _.CanShoot(transformedTarget, character, allowShootingIfNothingInWay: allowShootingIfNothingInWay) &&
-              (worldTarget == null || _.CanShoot(worldTarget, character, allowShootingIfNothingInWay: allowShootingIfNothingInWay));
+          Vector2 start = ConvertUnits.ToSimUnits(aimStartPos);
+          Vector2 end = ConvertUnits.ToSimUnits(aimEndPos);
+          Body worldTarget = _.CheckLineOfSight(start, end);
+          if (closestEnemy is { Submarine: not null })
+          {
+            start -= closestEnemy.Submarine.SimPosition;
+            end -= closestEnemy.Submarine.SimPosition;
+            Body transformedTarget = _.CheckLineOfSight(start, end);
+            canShoot =
+                _.CanShoot(transformedTarget, allowShootingIfNothingInWay: allowShootingIfNothingInWay) &&
+                (worldTarget == null || _.CanShoot(worldTarget, allowShootingIfNothingInWay: allowShootingIfNothingInWay));
+          }
+          else
+          {
+            canShoot = _.CanShoot(worldTarget, allowShootingIfNothingInWay: allowShootingIfNothingInWay);
+          }
         }
-        else
-        {
-          canShoot = _.CanShoot(worldTarget, character, allowShootingIfNothingInWay: allowShootingIfNothingInWay);
-        }
+
         if (!canShoot) { __result = false; return false; }
         if (character.IsOnPlayerTeam)
         {
@@ -545,49 +614,62 @@ namespace CleanPatches
         _.UpdateTransformedBarrelPos();
       }
 
-      if (_.user is { Removed: true })
+      if (_.User is { Removed: true })
       {
-        _.user = null;
+        _.User = null;
       }
       else
       {
         _.resetUserTimer -= deltaTime;
-        if (_.resetUserTimer <= 0.0f) { _.user = null; }
-      }
-
-      if (_.ActiveUser is { Removed: true })
-      {
-        _.ActiveUser = null;
-      }
-      else
-      {
         _.resetActiveUserTimer -= deltaTime;
         if (_.resetActiveUserTimer <= 0.0f)
         {
-          _.ActiveUser = null;
+          _.hasBeenActivelyUsed = false;
+        }
+        if (_.resetUserTimer <= 0.0f)
+        {
+          _.User = null;
         }
       }
 
+#if SERVER
+      //the rotation was being controlled by signals, but they stopped coming (e.g. a circuit routed them elsewhere):
+      //sync the rotation the turret was left at, because it can differ between clients depending on which signals they happened to receive
+      if (_.receivedPositionSignalPrevFrame && !_.receivedPositionSignal)
+      {
+        _.item.CreateServerEvent(_);
+      }
+#endif
+      _.receivedPositionSignalPrevFrame = _.receivedPositionSignal;
+      _.receivedPositionSignal = false;
+
+      _.activeProjectiles.RemoveAll(p => p.Item.Removed || !p.ProjectileActive);
+
       _.ApplyStatusEffects(ActionType.OnActive, deltaTime);
 
+      _.item.SendSignal(((int)MathHelper.ToDegrees(_.BarrelRotation)).ToString(), "position_out");
+
       float previousChargeTime = _.currentChargeTime;
+      float maxChargeTime = _.CurrentMaxChargeTime;
 
       if (_.SingleChargedShot && _.reload > 0f)
       {
         // single charged shot guns will decharge after firing
-        // for cosmetic reasons, _ is done by lerping in half the reload time
-        _.currentChargeTime = _.Reload > 0.0f ?
-            Math.Max(0f, _.MaxChargeTime * (_.reload / _.Reload - 0.5f)) :
+        // for cosmetic reasons, this is done by lerping in half the reload time
+        float reloadDuration = _.lastLaunchReload > 0.0f ? _.lastLaunchReload : _.Reload;
+        _.currentChargeTime = reloadDuration > 0.0f ?
+            Math.Clamp(maxChargeTime * (_.reload / reloadDuration - 0.5f), 0f, maxChargeTime) :
             0.0f;
       }
       else
       {
         float chargeDeltaTime = _.tryingToCharge ? deltaTime : -deltaTime;
-        if (chargeDeltaTime > 0f && _.user != null)
+        if (chargeDeltaTime > 0f && _.User != null)
         {
-          chargeDeltaTime *= 1f + _.user.GetStatValue(StatTypes.TurretChargeSpeed);
+          chargeDeltaTime *= 1f + _.User.GetStatValue(StatTypes.TurretChargeSpeed);
         }
-        _.currentChargeTime = Math.Clamp(_.currentChargeTime + chargeDeltaTime, 0f, _.MaxChargeTime);
+        _.currentChargeTime = Math.Clamp(_.currentChargeTime + chargeDeltaTime, 0f, maxChargeTime);
+
       }
       _.tryingToCharge = false;
 
@@ -603,9 +685,9 @@ namespace CleanPatches
       {
         // if we are charging up or at maxed charge, remain winding up
         _.currentChargingState = Turret.ChargingState.WindingUp;
+        _.ApplyStatusEffects(ActionType.OnSecondaryUse, deltaTime, user: _.User);
       }
 
-      // Not compiled on server
 #if CLIENT
       _.UpdateProjSpecific(deltaTime);
 #endif
@@ -625,27 +707,27 @@ namespace CleanPatches
         _.targetRotation = (targetMidDiff < 0.0f) ? _.minRotation : _.maxRotation;
       }
 
-      float degreeOfSuccess = _.user == null ? 0.5f : _.DegreeOfSuccess(_.user);
+      float degreeOfSuccess = _.User == null ? 0.5f : _.DegreeOfSuccess(_.User);
       if (degreeOfSuccess < 0.5f) { degreeOfSuccess *= degreeOfSuccess; } //the ease of aiming drops quickly with insufficient skill levels
       float springStiffness = MathHelper.Lerp(_.SpringStiffnessLowSkill, _.SpringStiffnessHighSkill, degreeOfSuccess);
       float springDamping = MathHelper.Lerp(_.SpringDampingLowSkill, _.SpringDampingHighSkill, degreeOfSuccess);
       float rotationSpeed = MathHelper.Lerp(_.RotationSpeedLowSkill, _.RotationSpeedHighSkill, degreeOfSuccess);
-      if (_.MaxChargeTime > 0)
+      if (maxChargeTime > 0)
       {
-        rotationSpeed *= MathHelper.Lerp(1f, _.FiringRotationSpeedModifier, MathUtils.EaseIn(_.currentChargeTime / _.MaxChargeTime));
+        rotationSpeed *= MathHelper.Lerp(1f, _.FiringRotationSpeedModifier, MathUtils.EaseIn(_.currentChargeTime / maxChargeTime));
       }
 
       // Do not increase the weapons skill when operating a turret in an outpost level
-      if (_.user?.Info != null && (GameMain.GameSession?.Campaign == null || !Level.IsLoadedFriendlyOutpost))
+      if (_.User?.Info != null && (GameMain.GameSession?.Campaign == null || !Level.IsLoadedFriendlyOutpost))
       {
-        _.user.Info.ApplySkillGain(
+        _.User.Info.ApplySkillGain(
             Tags.WeaponsSkill,
             SkillSettings.Current.SkillIncreasePerSecondWhenOperatingTurret * deltaTime);
       }
 
-      float rotMidDiff = MathHelper.WrapAngle(_.Rotation - (_.minRotation + _.maxRotation) / 2.0f);
+      float rotMidDiff = MathHelper.WrapAngle(_.BarrelRotation - (_.minRotation + _.maxRotation) / 2.0f);
 
-      float targetRotationDiff = MathHelper.WrapAngle(_.targetRotation - _.Rotation);
+      float targetRotationDiff = MathHelper.WrapAngle(_.targetRotation - _.BarrelRotation);
 
       if ((_.maxRotation - _.minRotation) < MathHelper.TwoPi)
       {
@@ -670,18 +752,18 @@ namespace CleanPatches
           (targetRotationDiff * springStiffness - _.angularVelocity * springDamping) * deltaTime;
       _.angularVelocity = MathHelper.Clamp(_.angularVelocity, -rotationSpeed, rotationSpeed);
 
-      _.Rotation += _.angularVelocity * deltaTime;
+      _.BarrelRotation += _.angularVelocity * deltaTime;
 
-      rotMidDiff = MathHelper.WrapAngle(_.Rotation - (_.minRotation + _.maxRotation) / 2.0f);
+      rotMidDiff = MathHelper.WrapAngle(_.BarrelRotation - (_.minRotation + _.maxRotation) / 2.0f);
 
       if (rotMidDiff < -maxDist)
       {
-        _.Rotation = _.minRotation;
+        _.BarrelRotation = _.minRotation;
         _.angularVelocity *= -0.5f;
       }
       else if (rotMidDiff > maxDist)
       {
-        _.Rotation = _.maxRotation;
+        _.BarrelRotation = _.maxRotation;
         _.angularVelocity *= -0.5f;
       }
 
@@ -692,7 +774,7 @@ namespace CleanPatches
 
       _.UpdateLightComponents();
 
-      if (_.AutoOperate && _.ActiveUser == null)
+      if (_.AutoOperate && !_.IsBeingActivelyUsed)
       {
         _.UpdateAutoOperate(deltaTime, ignorePower: false);
       }
@@ -700,10 +782,11 @@ namespace CleanPatches
       return false;
     }
 
-    public static bool Turret_UpdateAutoOperate_Replace(Turret __instance, float deltaTime, bool ignorePower, Identifier friendlyTag = default)
+    public static bool Turret_UpdateAutoOperate_Replace(Turret __instance, float deltaTime, bool ignorePower, Identifier friendlyTag = default, bool ignoreTeam = false)
     {
       Turret _ = __instance;
 
+      _.User = null;
       if (!ignorePower && !_.HasPowerToShoot())
       {
         return false;
@@ -730,11 +813,12 @@ namespace CleanPatches
 #endif
           _.prevTargetRotation = _.targetRotation;
           _.updateTimer = 0.25f;
+          _.updatePending = false;
         }
         _.updateTimer -= deltaTime;
       }
 
-      if (_.AimDelay && _.waitTimer > 0)
+      if (_.waitTimer > 0)
       {
         _.waitTimer -= deltaTime;
         return false;
@@ -751,7 +835,7 @@ namespace CleanPatches
           if (!Turret.IsValidTarget(character)) { continue; }
           float priority = _.isSlowTurret ? character.Params.AISlowTurretPriority : character.Params.AITurretPriority;
           if (priority <= 0) { continue; }
-          if (!_.IsValidTargetForAutoOperate(character, friendlyTag)) { continue; }
+          if (!_.IsValidTargetForAutoOperate(character, friendlyTag, ignoreTeam)) { continue; }
           float dist = Vector2.DistanceSquared(character.WorldPosition, _.item.WorldPosition);
           if (dist > closestDist) { continue; }
           if (!_.IsWithinAimingRadius(character.WorldPosition)) { continue; }
@@ -792,7 +876,7 @@ namespace CleanPatches
           {
             if (sub == _.Item.Submarine) { continue; }
             if (sub.IsRespawnShuttle) { continue; }
-            if (_.item.Submarine != null)
+            if (!ignoreTeam && _.item.Submarine != null)
             {
               if (Character.IsOnFriendlyTeam(_.item.Submarine.TeamID, sub.TeamID)) { continue; }
             }
@@ -820,7 +904,7 @@ namespace CleanPatches
       if (target == null && _.RandomMovement)
       {
         // Random movement while there's no target
-        _.waitTimer = Rand.Value(Rand.RandSync.Unsynced) < 0.98f ? 0f : Rand.Range(5f, 20f);
+        _.waitTimer = Rand.Value(Rand.RandSync.Unsynced) < 0.98f ? 0f : Rand.Range(1f, 2f);
         _.targetRotation = Rand.Range(_.minRotation, _.maxRotation);
         _.updatePending = true;
         return false;
@@ -855,11 +939,25 @@ namespace CleanPatches
 
       if (target is Hull targetHull)
       {
-        Vector2 barrelDir = _.GetBarrelDir();
+        Vector2 barrelDir = _.GetFiringDirection();
+
         Vector2 intersection;
         if (!MathUtils.GetLineWorldRectangleIntersection(_.item.WorldPosition, _.item.WorldPosition + barrelDir * _.AIRange, targetHull.WorldRect, out intersection))
         {
           return false;
+        }
+        if (_.User != null)
+        {
+          foreach (var otherCharacter in Character.GetFriendlyCrew(_.User))
+          {
+            if (otherCharacter.CurrentHull == targetHull)
+            {
+              _.User.Speak(TextManager.GetWithVariable("DialogFriendliesInTurretTargetHull", "[character]", otherCharacter.DisplayName).Value,
+                  identifier: $"friendliesinturrettargethull{targetHull.ID}".ToIdentifier(),
+                  minDurationBetweenSimilar: 30.0f);
+              return false;
+            }
+          }
         }
       }
       else
@@ -874,7 +972,7 @@ namespace CleanPatches
       if (doLineOfSightCheck)
       {
         _.lastLineOfSightCheck.WorldTarget = _.CheckLineOfSight(start, end);
-        _.lastLineOfSightCheck.Time = Timing.TotalTime;
+        _.lastLineOfSightCheck.Time = Timing.TotalTimeUnpaused;
       }
 
       // Check that there's not other entities that shouldn't be targeted (like a friendly sub) between us and the target.
@@ -889,12 +987,12 @@ namespace CleanPatches
           _.lastLineOfSightCheck.TransformedTarget = _.CheckLineOfSight(start, end);
         }
         shoot =
-            (worldTarget == null || _.CanShoot(worldTarget, user: null, friendlyTag, _.TargetSubmarines)) &&
-            _.CanShoot(_.lastLineOfSightCheck.TransformedTarget, user: null, friendlyTag, _.TargetSubmarines);
+            (worldTarget == null || _.CanShoot(worldTarget, friendlyTag, _.TargetSubmarines, ignoreTeam: ignoreTeam)) &&
+            _.CanShoot(_.lastLineOfSightCheck.TransformedTarget, friendlyTag, _.TargetSubmarines, ignoreTeam: ignoreTeam);
       }
       else
       {
-        shoot = _.CanShoot(worldTarget, user: null, friendlyTag, _.TargetSubmarines);
+        shoot = _.CanShoot(worldTarget, friendlyTag, _.TargetSubmarines, ignoreTeam: ignoreTeam);
       }
       if (shoot)
       {

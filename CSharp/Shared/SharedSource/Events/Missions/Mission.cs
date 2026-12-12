@@ -46,7 +46,8 @@ namespace CleanPatches
           _.GetSpawnLocationTypeFromSubmarineType(submarine), spawnPointType,
           moduleFlags ?? humanPrefab.GetModuleFlags(),
           spawnPointTags ?? humanPrefab.GetSpawnPointTags(),
-          element.GetAttributeBool("asfaraspossible", false));
+          element.GetAttributeBool("asfaraspossible", false),
+          debugLogName: $"Outpost NPC ({humanPrefab.Identifier})");
       spawnPos ??= submarine.GetHulls(alsoFromConnectedSubs: false).GetRandomUnsynced();
       var teamId = element.GetAttributeEnum("teamid", CharacterTeamType.None);
       var originalTeam = Level.Loaded.StartOutpost?.TeamID ?? teamId;
@@ -61,13 +62,9 @@ namespace CleanPatches
       {
         spawnedCharacter.UniqueNameColor = element.GetAttributeColor("color", Color.Red);
       }
-      if (submarine.Info is { IsOutpost: true } outPostInfo)
+      if (submarine.Info is { IsOutpost: true } outpostInfo)
       {
-        outPostInfo.AddOutpostNPCIdentifierOrTag(spawnedCharacter, humanPrefab.Identifier);
-        foreach (Identifier tag in humanPrefab.GetTags())
-        {
-          outPostInfo.AddOutpostNPCIdentifierOrTag(spawnedCharacter, tag);
-        }
+        outpostInfo.AddOutpostNPC(spawnedCharacter);
       }
       if (spawnPos is WayPoint wp)
       {

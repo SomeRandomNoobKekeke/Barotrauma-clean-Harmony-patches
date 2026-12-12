@@ -42,82 +42,113 @@ namespace CleanPatches
     }
 
 
-    public static bool HumanAIController_StructureDamaged_Replace(Structure structure, float damageAmount, Character character)
+    public static bool HumanAIController_StructureDamaged_Replace(HumanAIController __instance, MapEntity structure, float damageAmount, Character attacker)
     {
-      const float MaxDamagePerSecond = 5.0f;
-      const float MaxDamagePerFrame = MaxDamagePerSecond * (float)Timing.Step;
+      HumanAIController _ = __instance;
 
       const float WarningThreshold = 5.0f;
       const float ArrestThreshold = 20.0f;
       const float KillThreshold = 50.0f;
+      const float MarkTeamAsHostileThreshold = 150.0f;
 
-      if (character == null || damageAmount <= 0.0f) { return false; }
-      if (structure?.Submarine == null || !structure.Submarine.Info.IsOutpost || character.TeamID == structure.Submarine.TeamID) { return false; }
+      if (attacker == null || damageAmount <= 0.0f) { return false; }
+      if (structure?.Submarine == null || attacker.TeamID == structure.Submarine.TeamID) { return false; }
       //structure not indestructible = something that's "meant" to be destroyed, like an ice wall in mines
-      if (!structure.Prefab.IndestructibleInOutposts) { return false; }
+      if (structure is Structure { Prefab.IndestructibleInOutposts: false }) { return false; }
 
+      //if the damage is coming from some other sub (player shooting at an outpost with their sub's turrets?)
+      //ignore the distance and visibility checks and assume the NPCs know where the damage is coming from
+      bool damageFromOutsideOrOtherSub =
+          attacker.Submarine == null ||
+          (attacker.Submarine != null && attacker.Submarine != structure.Submarine);
+
+      bool reputationLossApplied = false;
       bool someoneSpoke = false;
       float maxAccumulatedDamage = 0.0f;
-      foreach (Character otherCharacter in Character.CharacterList)
+      foreach (Character otherCharacter in HumanAIController.GetCharactersToReactToOffenses(attacker, structure.Submarine,
+          maxDist: damageFromOutsideOrOtherSub ? float.MaxValue : 1000.0f, checkVisibility: !damageFromOutsideOrOtherSub))
       {
-        if (otherCharacter == character || otherCharacter.TeamID == character.TeamID || otherCharacter.IsDead ||
-            otherCharacter.Info?.Job == null ||
-            otherCharacter.AIController is not HumanAIController otherHumanAI ||
-            Vector2.DistanceSquared(otherCharacter.WorldPosition, character.WorldPosition) > 1000.0f * 1000.0f)
+        if (otherCharacter.AIController is not HumanAIController otherHumanAI) { continue; }
+        //if the damage is coming from outside, the character must be inside the damaged sub/outpost to react
+        //otherwise all characters in the same team anywhere in the level would react (e.g. all FriendlyNPC subs turning hostile when one of them is attacked)
+        if (damageFromOutsideOrOtherSub &&
+            (otherCharacter.Submarine == null || !otherCharacter.Submarine.IsConnectedTo(structure.Submarine)))
         {
           continue;
         }
-        if (!otherCharacter.CanSeeTarget(character, seeThroughWindows: true)) { continue; }
 
-        otherHumanAI.structureDamageAccumulator.TryAdd(character, 0.0f);
-        float prevAccumulatedDamage = otherHumanAI.structureDamageAccumulator[character];
-        otherHumanAI.structureDamageAccumulator[character] += MathHelper.Clamp(damageAmount, -MaxDamagePerFrame, MaxDamagePerFrame);
-        float accumulatedDamage = Math.Max(otherHumanAI.structureDamageAccumulator[character], maxAccumulatedDamage);
-        maxAccumulatedDamage = Math.Max(accumulatedDamage, maxAccumulatedDamage);
+        otherHumanAI.ShipCommandManager?.StructureDamaged(structure, damageAmount, attacker);
+        otherHumanAI.AddStructureDamageToAccumulator(damageAmount, attacker, out float prevAccumulatedDamage, out float accumulatedDamage);
+        accumulatedDamage = maxAccumulatedDamage = Math.Max(accumulatedDamage, maxAccumulatedDamage);
 
-        if (GameMain.GameSession?.Campaign?.Map?.CurrentLocation?.Reputation != null && character.IsPlayer)
+        if (GameMain.GameSession?.Campaign is { } campaign && attacker.IsPlayer && !reputationLossApplied)
         {
-          var reputationLoss = damageAmount * Reputation.ReputationLossPerWallDamage;
-          GameMain.GameSession.Campaign.Map.CurrentLocation.Reputation.AddReputation(-reputationLoss, Reputation.MaxReputationLossFromWallDamage);
+          Reputation reputation = null;
+          if (structure.Submarine?.Faction is { IsEmpty: false } submarineFaction)
+          {
+            reputation = campaign.GetFaction(submarineFaction)?.Reputation;
+          }
+          //CurrentLocation is the location we departed from when we're in a level between locations,
+          //so only use its reputation if we're in the location's outpost (not e.g. in a beacon station or a wreck)
+          if (Level.IsLoadedOutpost && structure.Submarine.Info is { IsOutpost: true })
+          {
+            reputation ??= campaign.CurrentLocation?.Reputation;
+          }
+          if (reputation != null)
+          {
+            float reputationLoss = damageAmount * Reputation.ReputationLossPerWallDamage;
+            reputation.AddReputation(-reputationLoss, Reputation.MaxReputationLossFromWallDamage);
+          }
+          //only apply rep loss per one NPC that witnesses the attack
+          reputationLossApplied = true;
         }
 
-        if (!character.IsCriminal)
+        if (accumulatedDamage > MarkTeamAsHostileThreshold)
+        {
+          otherHumanAI.TryMarkTeamAsHostile(attacker.TeamID, attacker: attacker);
+        }
+
+        if (damageFromOutsideOrOtherSub) { continue; }
+
+        if (!attacker.IsCriminal)
         {
           if (accumulatedDamage <= WarningThreshold) { return false; }
-
           if (accumulatedDamage > WarningThreshold && prevAccumulatedDamage <= WarningThreshold &&
-              !someoneSpoke && !character.IsIncapacitated && character.Stun <= 0.0f)
+              !someoneSpoke && !attacker.IsIncapacitated && attacker.Stun <= 0.0f)
           {
             //if the damage is still fairly low, wait and see if the character keeps damaging the walls to the point where we need to intervene
             if (accumulatedDamage < ArrestThreshold)
             {
               if (otherHumanAI.ObjectiveManager.CurrentObjective is AIObjectiveIdle idleObjective)
               {
-                idleObjective.FaceTargetAndWait(character, 5.0f);
+                idleObjective.FaceTargetAndWait(attacker, 5.0f);
               }
             }
-            otherCharacter.Speak(TextManager.Get("dialogdamagewallswarning").Value, null, Rand.Range(0.5f, 1.0f), "damageoutpostwalls".ToIdentifier(), 10.0f);
+            //only say the line about damaging walls if the target is a wall
+            if (structure is Structure)
+            {
+              otherCharacter.Speak(TextManager.Get("dialogdamagewallswarning").Value, null, Rand.Range(0.5f, 1.0f), "damageoutpostwalls".ToIdentifier(), 10.0f);
+            }
             someoneSpoke = true;
           }
         }
-
         // React if we are security
-        if (character.IsCriminal ||
+        if (attacker.IsCriminal ||
             (accumulatedDamage > ArrestThreshold && prevAccumulatedDamage <= ArrestThreshold) ||
             (accumulatedDamage > KillThreshold && prevAccumulatedDamage <= KillThreshold))
         {
           var combatMode = accumulatedDamage > KillThreshold ? AIObjectiveCombat.CombatMode.Offensive : AIObjectiveCombat.CombatMode.Arrest;
           if (combatMode == AIObjectiveCombat.CombatMode.Offensive)
           {
-            character.IsCriminal = true;
-            character.IsActingOffensively = true;
+            attacker.IsCriminal = true;
           }
-          if (!HumanAIController.TriggerSecurity(otherHumanAI, character, combatMode))
+
+          if (!HumanAIController.TriggerSecurity(otherHumanAI, attacker, combatMode))
           {
             // Else call the others
-            foreach (Character security in Character.CharacterList.Where(c => c.TeamID == otherCharacter.TeamID).OrderBy(c => Vector2.DistanceSquared(character.WorldPosition, c.WorldPosition)))
+            foreach (Character security in Character.CharacterList.Where(c => c.TeamID == otherCharacter.TeamID).OrderBy(c => Vector2.DistanceSquared(attacker.WorldPosition, c.WorldPosition)))
             {
-              if (!HumanAIController.TriggerSecurity(security.AIController as HumanAIController, character, combatMode))
+              if (HumanAIController.TriggerSecurity(security.AIController as HumanAIController, attacker, combatMode))
               {
                 // Only alert one guard at a time
                 return false;
@@ -179,7 +210,10 @@ namespace CleanPatches
               {
                 // Immediately react to enemies when they are spotted. AIObjectiveFightIntruders and AIObjectiveFindSafety would make the bot react to the threats,
                 // but the reaction is delayed (and doesn't necessarily target this enemy), and in many cases the reaction would come only when the enemy attacks and triggers AIObjectiveCombat.
-                _.AddCombatObjective(_.ObjectiveManager.HasObjectiveOrOrder<AIObjectiveFightIntruders>() ? AIObjectiveCombat.CombatMode.Offensive : AIObjectiveCombat.CombatMode.Defensive, target);
+                _.AddCombatObjective(
+                                    _.ShouldActOffensivelyAgainstTarget(target) ?
+                                    AIObjectiveCombat.CombatMode.Offensive :
+                                    AIObjectiveCombat.CombatMode.Defensive, target);
               }
             }
           }
@@ -202,7 +236,7 @@ namespace CleanPatches
           {
             foreach (var gap in hull.ConnectedGaps)
             {
-              if (AIObjectiveFixLeaks.IsValidTarget(gap, _.Character))
+              if (AIObjectiveFixLeaks.IsValidTarget(gap, _.Character, allowInAnySub: false, allowInFriendlySubs: true))
               {
                 if (HumanAIController.AddTargets<AIObjectiveFixLeaks, Gap>(_.Character, gap) && newOrder == null && !gap.IsRoomToRoom)
                 {
@@ -231,7 +265,7 @@ namespace CleanPatches
               foreach (Item item in Item.RepairableItems)
               {
                 if (item.CurrentHull != hull) { continue; }
-                if (AIObjectiveRepairItems.IsValidTarget(item, _.Character))
+                if (AIObjectiveRepairItems.IsValidTarget(item, _.Character, allowInAnySub: false, allowInFriendlySubs: true))
                 {
                   if (!item.Repairables.Any(r => r.IsBelowRepairIconThreshold)) { continue; }
                   if (HumanAIController.AddTargets<AIObjectiveRepairItems, Item>(_.Character, item) && newOrder == null && !_.ObjectiveManager.HasActiveObjective<AIObjectiveRepairItem>())
@@ -279,7 +313,15 @@ namespace CleanPatches
       {
         _.freezeAI = false;
       }
-      if (isIncapacitated) { return false; }
+      if (isIncapacitated)
+      {
+        return false;
+      }
+      else if (_.incapacitatedAttackResults.Count > 0)
+      {
+        // Attacks accumulated while incapacitated have already been reacted to, clear them here to prevent double-reaction
+        _.incapacitatedAttackResults.Clear();
+      }
 
       _.wasDead = false;
 
@@ -347,6 +389,10 @@ namespace CleanPatches
       }
 
       bool isOutside = _.Character.Submarine == null;
+      if (!isOutside)
+      {
+        _.initiateCombatOutsideUntilTime = null;
+      }
       if (isOutside)
       {
         _.obstacleRaycastTimer -= deltaTime;
@@ -354,7 +400,7 @@ namespace CleanPatches
         {
           bool hasValidPath = _.HasValidPath();
           _.isBlocked = false;
-          _.UseOutsideWaypoints = false;
+          _.UseLevelWaypoints = false;
           _.obstacleRaycastTimer = _.obstacleRaycastIntervalLong;
           ISpatialEntity spatialTarget = _.SelectedAiTarget?.Entity ?? _.ObjectiveManager.GetLastActiveObjective<AIObjectiveGoTo>()?.Target;
           if (spatialTarget != null && (spatialTarget.Submarine == null || !IsCloseEnoughToTarget(2000, targetSub: false)))
@@ -371,9 +417,9 @@ namespace CleanPatches
             var obstacle = Submarine.PickBody(_.SimPosition, rayEnd, ignoredBodies, collisionCategory: Physics.CollisionLevel | Physics.CollisionWall);
             _.isBlocked = obstacle != null;
             // Don't use outside waypoints when blocked by a sub, because we should use the waypoints linked to the sub instead.
-            _.UseOutsideWaypoints = _.isBlocked && (obstacle.UserData is not Submarine sub || sub.Info.IsRuin);
+            _.UseLevelWaypoints = _.isBlocked && (obstacle.UserData is not Submarine sub || sub.Info.IsRuin);
             bool resetPath = false;
-            if (_.UseOutsideWaypoints)
+            if (_.UseLevelWaypoints)
             {
               bool isUsingInsideWaypoints = hasValidPath && _.HasValidPath(nodePredicate: n => n.Submarine != null || n.Ruin != null);
               if (isUsingInsideWaypoints)
@@ -404,8 +450,9 @@ namespace CleanPatches
               {
                 if (connectedSub == Submarine.MainSub) { continue; }
                 Vector2 rayStart = _.SimPosition - connectedSub.SimPosition;
-                Vector2 dir = _.PathSteering.CurrentPath.CurrentNode.WorldPosition - _.WorldPosition;
-                Vector2 rayEnd = rayStart + dir.ClampLength(_.Character.AnimController.Collider.GetLocalFront().Length() * 5);
+                // Sim units, so the ray ends at the node when it's closer than the max length instead of overshooting into whatever is behind it
+                Vector2 toCurrentNode = FarseerPhysics.ConvertUnits.ToSimUnits(_.PathSteering.CurrentPath.CurrentNode.WorldPosition - _.WorldPosition);
+                Vector2 rayEnd = rayStart + toCurrentNode.ClampLength(_.Character.AnimController.Collider.GetLocalFront().Length() * 5);
                 if (Submarine.CheckVisibility(rayStart, rayEnd, ignoreSubs: true) != null)
                 {
                   _.PathSteering.CurrentPath.Unreachable = true;
@@ -418,7 +465,7 @@ namespace CleanPatches
       }
       else
       {
-        _.UseOutsideWaypoints = false;
+        _.UseLevelWaypoints = false;
         _.isBlocked = false;
       }
 
@@ -462,7 +509,7 @@ namespace CleanPatches
       }
       _.steeringBuffer = Math.Clamp(_.steeringBuffer, _.minSteeringBuffer, _.maxSteeringBuffer);
 
-      _.AnimController.Crouching = _.shouldCrouch;
+      if (_.Character.AnimController is HumanoidAnimController humanoidAnimController) { humanoidAnimController.Crouching = _.shouldCrouch; }
       _.CheckCrouching(deltaTime);
       _.Character.ClearInputs();
 
@@ -579,12 +626,12 @@ namespace CleanPatches
       }
       _.Character.AnimController.IgnorePlatforms = ignorePlatforms;
 
-      Vector2 targetMovement = _.AnimController.TargetMovement;
+      Vector2 targetMovement = _.Character.AnimController.TargetMovement;
       if (!_.Character.AnimController.InWater)
       {
         targetMovement = new Vector2(_.Character.AnimController.TargetMovement.X, MathHelper.Clamp(_.Character.AnimController.TargetMovement.Y, -1.0f, 1.0f));
       }
-      _.Character.AnimController.TargetMovement = _.Character.ApplyMovementLimits(targetMovement, _.AnimController.GetCurrentSpeed(run));
+      _.Character.AnimController.TargetMovement = _.Character.ApplyMovementLimits(targetMovement, _.Character.AnimController.GetCurrentSpeed(run));
 
       _.flipTimer -= deltaTime;
       if (_.flipTimer <= 0.0f)
@@ -619,7 +666,7 @@ namespace CleanPatches
       _.AutoFaceMovement = true;
 
       _.MentalStateManager?.Update(deltaTime);
-      _.ShipCommandManager?.Update(deltaTime);
+      _.ShipCommandManager?.Update(_.Character, deltaTime);
 
       return false;
     }

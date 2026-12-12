@@ -150,15 +150,20 @@ namespace CleanPatches
               GUI.DrawString(spriteBatch, new Vector2(10, y),
                   $"Bodies: {GameMain.World.BodyList.Count} ({GameMain.World.BodyList.Count(b => b != null && b.Awake && b.Enabled)} awake, {GameMain.World.BodyList.Count(b => b != null && b.Awake && b.BodyType == BodyType.Dynamic && b.Enabled)} dynamic)",
                   Color.White, Color.Black * 0.5f, 0, GUIStyle.SmallFont);
+              y += yStep;
+              GUI.DrawString(spriteBatch, new Vector2(10, y),
+                  $"Characters: {Character.CharacterList.Count(c => c.Enabled && !c.AnimController.SimplePhysicsEnabled)} active, {Character.CharacterList.Count(c => c.Enabled && c.AnimController.SimplePhysicsEnabled)} on simple physics, {Character.CharacterList.Count(c => !c.Enabled)} disabled",
+                  Color.White, Color.Black * 0.5f, 0, GUIStyle.SmallFont);
+              y += yStep;
+              GUI.DrawString(spriteBatch, new Vector2(10, y),
+                  "Particle count: " + GameMain.ParticleManager.ParticleCount + "/" + GameMain.ParticleManager.MaxParticles,
+                  Color.Lerp(GUIStyle.Green, GUIStyle.Red, (GameMain.ParticleManager.ParticleCount / (float)GameMain.ParticleManager.MaxParticles)), Color.Black * 0.5f, 0, GUIStyle.SmallFont);
             }
             catch (InvalidOperationException)
             {
-              DebugConsole.AddWarning("Exception while rendering debug info. Physics bodies may have been created or removed while rendering.");
+              //a "collection was modified" exception can be thrown when BodyList or CharacterList are modified while when rendering the debug info
+              //quite common when debugdraw is enabled during loading screens, and seems safe to ignore
             }
-            y += yStep;
-            GUI.DrawString(spriteBatch, new Vector2(10, y),
-                "Particle count: " + GameMain.ParticleManager.ParticleCount + "/" + GameMain.ParticleManager.MaxParticles,
-                Color.Lerp(GUIStyle.Green, GUIStyle.Red, (GameMain.ParticleManager.ParticleCount / (float)GameMain.ParticleManager.MaxParticles)), Color.Black * 0.5f, 0, GUIStyle.SmallFont);
 
           }
         }
@@ -272,13 +277,14 @@ namespace CleanPatches
               }
               else
               {
-                soundStr += Path.GetFileNameWithoutExtension(playingSoundChannel.Sound.Filename);
+                soundStr += System.IO.Path.GetFileNameWithoutExtension(playingSoundChannel.Sound.Filename);
 
-#if DEBUG
+#if DEBUG 
                 if (PlayerInput.GetKeyboardState.IsKeyDown(Keys.G))
                 {
                   if (PlayerInput.MousePosition.Y >= soundTextY && PlayerInput.MousePosition.Y <= soundTextY + 12)
                   {
+                    // why is it red??? it's vanilla code
                     GameMain.SoundManager.DebugSource(i);
                   }
                 }
@@ -398,6 +404,11 @@ namespace CleanPatches
             GUI.DrawString(spriteBatch, new Vector2(GameMain.GraphicsWidth - (int)stringSize.X - padding, yPos), str, Color.LightGreen, Color.Black, 0, GUIStyle.SmallFont);
             yPos += (int)stringSize.Y + padding / 2;
           }
+        }
+
+        if (GameMain.GCHelperOverlay)
+        {
+          GCHelper.TryDrawActive(spriteBatch);
         }
 
         GameMain.GameSession?.EventManager?.DrawPinnedEvent(spriteBatch);

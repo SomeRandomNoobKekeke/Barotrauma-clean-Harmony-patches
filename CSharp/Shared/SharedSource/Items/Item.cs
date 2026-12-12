@@ -63,7 +63,7 @@ namespace CleanPatches
     {
       Item _ = __instance;
 
-      if (!_.IsActive || _.IsLayerHidden || _.IsInRemoveQueue) { return false; }
+      if (!_.IsActive || _.IsDisabled || _.IsInRemoveQueue) { return false; }
 
       if (_.impactQueue != null)
       {
@@ -89,10 +89,8 @@ namespace CleanPatches
         _.aiTarget.Update(deltaTime);
       }
 
-      var containedEffectType = _.parentInventory == null ? ActionType.OnNotContained : ActionType.OnContained;
-
       _.ApplyStatusEffects(ActionType.Always, deltaTime, character: (_.parentInventory as CharacterInventory)?.Owner as Character);
-      _.ApplyStatusEffects(containedEffectType, deltaTime, character: (_.parentInventory as CharacterInventory)?.Owner as Character);
+      _.ApplyStatusEffects(_.parentInventory == null ? ActionType.OnNotContained : ActionType.OnContained, deltaTime, character: (_.parentInventory as CharacterInventory)?.Owner as Character);
 
       for (int i = 0; i < _.updateableComponents.Count; i++)
       {
@@ -130,13 +128,13 @@ namespace CleanPatches
           }
         }
 #if CLIENT
-        if (ic.HasSounds)
-        {
-          ic.PlaySound(ActionType.Always);
-          ic.UpdateSounds();
-          if (!ic.WasUsed) { ic.StopSounds(ActionType.OnUse); }
-          if (!ic.WasSecondaryUsed) { ic.StopSounds(ActionType.OnSecondaryUse); }
-        }
+                if (ic.HasSounds)
+                {
+                    ic.PlaySound(ActionType.Always);
+                    ic.UpdateSounds();
+                    if (!ic.WasUsed) { ic.StopSounds(ActionType.OnUse); }
+                    if (!ic.WasSecondaryUsed) { ic.StopSounds(ActionType.OnSecondaryUse); }
+                }
 #endif
         ic.WasUsed = false;
         ic.WasSecondaryUsed = false;
@@ -151,14 +149,14 @@ namespace CleanPatches
           {
             ic.Update(deltaTime, cam);
 #if CLIENT
-            if (ic.IsActive)
-            {
-              if (ic.IsActiveTimer > 0.02f)
-              {
-                ic.PlaySound(ActionType.OnActive);
-              }
-              ic.IsActiveTimer += deltaTime;
-            }
+                        if (ic.IsActive)
+                        {
+                            if (ic.IsActiveTimer > 0.02f)
+                            {
+                                ic.PlaySound(ActionType.OnActive);
+                            }
+                            ic.IsActiveTimer += deltaTime;
+                        }
 #endif
           }
         }
@@ -201,12 +199,9 @@ namespace CleanPatches
           //the item has gone through the surface of the water
           if (!wasInWater && _.CurrentHull != null && _.body != null && _.body.LinearVelocity.Y < -1.0f)
           {
-
-            // Note: #if CLIENT is needed because on server side Splash isn't compiled 
 #if CLIENT
             _.Splash();
 #endif
-
             if (_.GetComponent<Projectile>() is not { IsActive: true })
             {
               //slow the item down (not physically accurate, but looks good enough)
@@ -216,7 +211,7 @@ namespace CleanPatches
         }
         if ((_.hasInWaterStatusEffects || _.hasNotInWaterStatusEffects) && _.condition > 0.0f)
         {
-          _.ApplyStatusEffects(_.inWater ? ActionType.InWater : ActionType.NotInWater, deltaTime);
+          _.ApplyStatusEffects(_.inWater ? ActionType.InWater : ActionType.NotInWater, deltaTime, character: _.GetRootInventoryOwner() as Character);
         }
         if (_.inWaterProofContainer && !_.hasNotInWaterStatusEffects)
         {
@@ -224,15 +219,16 @@ namespace CleanPatches
         }
       }
 
+      //recheck the containedEffectType here, as it may have been modified by e.g. some StatusEffect or an ItemComponent update
       if (!needsWaterCheck &&
           _.updateableComponents.Count == 0 &&
           (_.aiTarget == null || !_.aiTarget.NeedsUpdate) &&
-          !_.hasStatusEffectsOfType[(int)ActionType.Always] &&
-          !_.hasStatusEffectsOfType[(int)containedEffectType] &&
+          !_.HasStatusEffectsOfType(ActionType.Always) &&
+          !_.HasStatusEffectsOfType(_.parentInventory == null ? ActionType.OnNotContained : ActionType.OnContained) &&
           (_.body == null || !_.body.Enabled))
       {
 #if CLIENT
-        _.positionBuffer.Clear();
+                _.positionBuffer.Clear();
 #endif
         _.IsActive = false;
       }
@@ -249,29 +245,15 @@ namespace CleanPatches
         return false;
       }
 
-      if (_.condition <= 0.0f) { return false; }
-
-      var should = GameMain.LuaCs.Hook.Call<bool?>("item.use", new object[] { _, user, targetLimb, useTarget });
-
-      if (should != null && should.Value) { return false; }
+      if (_.condition <= 0.0f && !_.AllowUseWhenBroken) { return false; }
 
       bool remove = false;
 
       foreach (ItemComponent ic in _.components)
       {
-        bool isControlled = false;
-#if CLIENT
-        isControlled = user == Character.Controlled;
-#endif
-        if (!ic.HasRequiredContainedItems(user, isControlled)) { continue; }
-        if (ic.Use(deltaTime, user))
+        if (!ic.AutoActivateOnUse) { continue; }
+        if (_.UseItemComponent(ic, deltaTime, user, targetLimb, useTarget, userForOnUsedEvent))
         {
-          ic.WasUsed = true;
-#if CLIENT
-          ic.PlaySound(ActionType.OnUse, user);
-#endif
-          ic.ApplyStatusEffects(ActionType.OnUse, deltaTime, user, targetLimb, useTarget: useTarget, user: user);
-          ic.OnUsed.Invoke(new ItemComponent.ItemUseInfo(_, user ?? userForOnUsedEvent));
           if (ic.DeleteOnUse) { remove = true; }
         }
       }
@@ -335,7 +317,7 @@ namespace CleanPatches
         {
           foreach (StatusEffect effect in connection.Effects)
           {
-            if (_.condition <= 0.0f && effect.type != ActionType.OnBroken) { continue; }
+            if (_.condition <= 0.0f && effect.Type != ActionType.OnBroken) { continue; }
             _.ApplyStatusEffect(effect, ActionType.OnUse, (float)Timing.Step);
           }
         }

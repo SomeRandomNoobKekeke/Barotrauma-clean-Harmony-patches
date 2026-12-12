@@ -93,18 +93,9 @@ namespace CleanPatches
       }
 
       float MaxVel = NetConfig.MaxPhysicsBodyVelocity;
-      if (GameMain.NetworkMember != null)
-      {
-        _.Collider.LinearVelocity = new Vector2(
-            NetConfig.Quantize(_.Collider.LinearVelocity.X, -MaxVel, MaxVel, 12),
-            NetConfig.Quantize(_.Collider.LinearVelocity.Y, -MaxVel, MaxVel, 12));
-      }
-      else
-      {
-        _.Collider.LinearVelocity = new Vector2(
-            MathHelper.Clamp(_.Collider.LinearVelocity.X, -MaxVel, MaxVel),
-            MathHelper.Clamp(_.Collider.LinearVelocity.Y, -MaxVel, MaxVel));
-      }
+      _.Collider.LinearVelocity = new Vector2(
+                MathHelper.Clamp(_.Collider.LinearVelocity.X, -MaxVel, MaxVel),
+                MathHelper.Clamp(_.Collider.LinearVelocity.Y, -MaxVel, MaxVel));
 
       if (_.forceStanding)
       {
@@ -172,7 +163,7 @@ namespace CleanPatches
 
       if (applyWaterForces)
       {
-        _.Collider.ApplyWaterForces();
+        _.Collider.ApplyWaterForces(_.character.IsDead ? _.character.Params.DeadBuoyancyMultiplier : 1.0f);
       }
 
       foreach (Limb limb in _.Limbs)
@@ -262,7 +253,7 @@ namespace CleanPatches
         else
         {
           // Falling -> ragdoll briefly if we are not moving at all, because we are probably stuck.
-          if (_.Collider.LinearVelocity == Vector2.Zero && GameMain.NetworkMember is not { IsClient: true })
+          if (_.Collider.LinearVelocity == Vector2.Zero && !_.SimplePhysicsEnabled && !_.character.IsRemotePlayer && GameMain.NetworkMember is not { IsClient: true })
           {
             _.character.IsRagdolled = true;
             if (!_.character.IsPlayer)
